@@ -120,6 +120,50 @@ def paper_and_edge_rejection_reasons(
         if horizontal_strip or vertical_strip:
             rejected[index] = "thin_image_edge_fragment"
             continue
+        # Reject frame-wide capture background strips (e.g. dark ceiling/table/bar above
+        # or below an album cover) when normal interior photo proposals exist on the page.
+        frame_bg_horizontal = (
+            (y1 <= 0.015 or y2 >= 0.985)
+            and x1 <= 0.025
+            and x2 >= 0.975
+            and span_y <= 0.25
+            and span_x * width >= 3.2 * span_y * height
+        )
+        frame_bg_vertical = (
+            (x1 <= 0.015 or x2 >= 0.985)
+            and y1 <= 0.025
+            and y2 >= 0.975
+            and span_x <= 0.25
+            and span_y * height >= 3.2 * span_x * width
+        )
+        if (frame_bg_horizontal or frame_bg_vertical) and len(polygons) >= 2:
+            has_interior_peer = False
+            for peer_idx, peer_poly in enumerate(polygons):
+                if peer_idx == index:
+                    continue
+                p_pts = np.asarray([(pt["x"], pt["y"]) for pt in peer_poly], dtype=np.float32)
+                if len(p_pts) < 3 or not np.isfinite(p_pts).all():
+                    continue
+                p_pts = np.clip(p_pts, 0.0, 1.0)
+                px1, py1 = p_pts.min(axis=0)
+                px2, py2 = p_pts.max(axis=0)
+                pw, ph = (px2 - px1) * width, (py2 - py1) * height
+                if pw <= 0 or ph <= 0 or (px2 - px1) * (py2 - py1) < 0.02:
+                    continue
+                p_aspect = max(pw / ph, ph / pw)
+                if p_aspect > 2.8:
+                    continue
+                # Peer lies cleanly on the interior side of the border strip.
+                disjoint = (
+                    (frame_bg_horizontal and ((y1 <= 0.015 and py1 >= y2 - 0.02) or (y2 >= 0.985 and py2 <= y1 + 0.02)))
+                    or (frame_bg_vertical and ((x1 <= 0.015 and px1 >= x2 - 0.02) or (x2 >= 0.985 and px2 <= x1 + 0.02)))
+                )
+                if disjoint:
+                    has_interior_peer = True
+                    break
+            if has_interior_peer:
+                rejected[index] = "capture_background_strip"
+                continue
         if source_image is not None and _empty_drawn_frame(source_image, points):
             rejected[index] = "empty_drawn_frame"
             continue

@@ -317,3 +317,102 @@ def test_classical_carrier_container_enclosing_two_model_prints_is_filtered() ->
     ]
     rejected = _page_containers(detections, image)
     assert rejected == {2}
+
+
+def test_capture_background_strip_outside_album_is_rejected() -> None:
+    from app.pipeline.segmentation_filter import paper_and_edge_rejection_reasons
+
+    # Dark bar/table ceiling strip across the full top of the frame above a pale album page.
+    image = np.full((600, 800, 3), (222, 224, 226), np.uint8)
+    image[:95, :] = (28, 30, 34)
+    p1 = _rect(90, 140, 360, 510)
+    p2 = _rect(420, 140, 710, 510)
+    _paint_motif(image, p1, seed=101)
+    _paint_motif(image, p2, seed=102)
+    bg_strip = _rect(0, 0, 799, 88)
+
+    def to_poly(quad: np.ndarray) -> list[dict[str, float]]:
+        pts = quad / np.array([799.0, 599.0], dtype=np.float32)
+        return [{"x": float(x), "y": float(y)} for x, y in pts]
+
+    reasons = paper_and_edge_rejection_reasons(
+        image,
+        [to_poly(bg_strip), to_poly(p1), to_poly(p2)],
+    )
+    assert reasons == {0: "capture_background_strip"}
+
+
+def test_classical_sub_blob_inside_model_print_is_suppressed_in_fusion() -> None:
+    from app.pipeline.segmentation import fuse_candidate_evidence
+
+    image = np.full((600, 800, 3), (226, 228, 230), np.uint8)
+    photo = _rect(120, 90, 620, 500)
+    _paint_motif(image, photo, seed=201)
+    inner_blob = _rect(200, 130, 540, 470)
+
+    def make_det(quad: np.ndarray, conf: float, source: str, det_src: str) -> SegmentationDetection:
+        pts = quad / np.array([799.0, 599.0], dtype=np.float32)
+        low, high = pts.min(axis=0), pts.max(axis=0)
+        return SegmentationDetection(
+            bounding_box={"x1": float(low[0]), "y1": float(low[1]), "x2": float(high[0]), "y2": float(high[1])},
+            mask={
+                "polygon": [{"x": float(x), "y": float(y)} for x, y in pts],
+                "source": source,
+                "detector_source": det_src,
+            },
+            confidence=conf,
+            aspect_ratio=1.2,
+            geometry_valid=True,
+            review_reasons=[],
+        )
+
+    fused, _ = fuse_candidate_evidence(
+        image,
+        [make_det(photo, 0.88, "yolo_seg_mask", "yolo_onnx")],
+        [make_det(inner_blob, 0.78, "classical_border_quad", "contrast_region")],
+    )
+    assert len(fused) == 1
+    assert fused[0].mask["detector_source"] == "yolo_onnx"
+
+
+def test_coarse_overshoot_with_skewed_edge_recovers_via_parallel_reseed() -> None:
+    # Simulate a coarse 512px YOLO mask whose left edge flared 90px outward at the top
+    # onto the pale album page (e.g. pulled by handwritten album captions).
+    image = np.full((*SIZE, 3), (222, 224, 226), np.uint8)
+    target = _rect(240, 110, 740, 610)
+    _paint_motif(image, target, seed=303)
+    skewed_seed = np.float32([
+        [150.0, 110.0],  # top-left flared 90px onto white album page
+        [740.0, 110.0],
+        [740.0, 610.0],
+        [238.0, 610.0],
+    ])
+    crop = correct_photo_crop(
+        image, {}, _proposal(skewed_seed), dual_mode=True, auto_orient=False, protected_regions=[],
+    )
+    full = crop.metadata["crop_modes"]["full_print"]
+    corners = normalized_vertices_to_pixels(
+        [(p["x"], p["y"]) for p in full["warp_quad"]], SIZE[1], SIZE[0],
+    )
+    assert float(np.linalg.norm(corners - target, axis=1).max()) < 2.5
+    assert crop.metadata["boundary_refinement"]["left"].get("coarse_inward_recovery") is True
+
+
+def test_inverted_album_page_edge_is_rejected_and_refit_to_print() -> None:
+    # Photo sits 34px below the top edge of a white album page surrounded by a dark table border.
+    # Raw proposal sits near the album-page edge; Pass 1 would snap to the dark cover edge
+    # unless the inverted album-page-edge guard rejects it and refits inward onto the print.
+    image = np.full((*SIZE, 3), (38, 40, 44), np.uint8)
+    image[32:688, 32:888] = (224, 226, 228)  # pale album page
+    target = _rect(160, 66, 760, 580)
+    _paint_motif(image, target, seed=404)
+    overshot_seed = _rect(160, 36, 760, 580)  # top edge sits 4px inside album-page top border
+    crop = correct_photo_crop(
+        image, {}, _proposal(overshot_seed), dual_mode=True, auto_orient=False, protected_regions=[],
+    )
+    full = crop.metadata["crop_modes"]["full_print"]
+    corners = normalized_vertices_to_pixels(
+        [(p["x"], p["y"]) for p in full["warp_quad"]], SIZE[1], SIZE[0],
+    )
+    assert float(np.linalg.norm(corners - target, axis=1).max()) < 2.5
+    assert crop.metadata["boundary_refinement"]["top"].get("rejected_album_page_edge_offset_px") is not None

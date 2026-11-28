@@ -1281,6 +1281,8 @@ def fuse_candidate_evidence(
     selected: list[SegmentationDetection] = []
     cluster_metadata: list[dict] = []
     replacements = 0
+    model_records = [r for r in records if r["family"] == "model"]
+    model_polys = [_detection_polygon(r["detection"]) for r in model_records]
     for cluster_index, cluster in enumerate(clusters):
         ranked = sorted(
             cluster,
@@ -1289,6 +1291,48 @@ def fuse_candidate_evidence(
         )
         winner = ranked[0]
         model_alternatives = [item for item in cluster if item["family"] == "model"]
+        # Suppress spurious unmatched classical fallback blobs (slanted triangles or
+        # low-evidence contrast spills that overlap much stronger model detections).
+        if winner["family"] == "classical" and not model_alternatives and model_records:
+            rect_score = float(winner["geometry"].get("rectangularity", 1.0))
+            b_score = float(winner["boundary"].get("score", 0.0))
+            e_support = float(winner["boundary"].get("edge_support", 0.0))
+            c_poly = _detection_polygon(winner["detection"])
+            spurious_overlap = False
+            if rect_score < 0.72:
+                spurious_overlap = any(
+                    max(
+                        normalized_polygon_overlap(c_poly, m_poly).first_containment,
+                        normalized_polygon_overlap(c_poly, m_poly).second_containment,
+                    ) >= 0.25
+                    for m_poly in model_polys
+                )
+            else:
+                for m_rec, m_poly in zip(model_records, model_polys, strict=True):
+                    if m_rec["detection"].confidence < 0.65:
+                        continue
+                    ov = normalized_polygon_overlap(c_poly, m_poly)
+                    # A classical sub-blob mostly contained inside a confident, boundary-confirmed
+                    # model detection is an internal scene segment (e.g. sea/wall), not a second photo.
+                    # Never suppress when the model box has weak boundary evidence (where classical
+                    # fallback is rescuing an oversized risky model mask).
+                    if (
+                        m_rec["detection"].confidence >= 0.70
+                        and m_rec["boundary"]["score"] >= 0.65
+                        and m_rec["boundary"]["score"] >= b_score - 0.08
+                        and ov.first_containment >= 0.72
+                    ):
+                        spurious_overlap = True
+                        break
+                    if (
+                        (b_score < 0.56 or e_support < 0.20)
+                        and m_rec["boundary"]["score"] > b_score + 0.12
+                        and max(ov.first_containment, ov.second_containment) >= 0.35
+                    ):
+                        spurious_overlap = True
+                        break
+            if spurious_overlap:
+                continue
         if winner["family"] == "classical" and model_alternatives:
             replacements += 1
         reason = "single_source_proposal"

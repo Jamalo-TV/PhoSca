@@ -108,22 +108,43 @@ def estimate_page_substrate(
 
     gain = np.array([(sw - 1) / max(width - 1, 1), (sh - 1) / max(height - 1, 1)], dtype=np.float32)
     occupied = np.zeros((sh, sw), dtype=np.uint8)
+    valid_polys: list[np.ndarray] = []
     for polygon in occupied_polygons:
         pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
         if len(pts) < 3 or not np.isfinite(pts).all():
             continue
         scaled = np.rint(pts * gain).astype(np.int32)
         cv2.fillPoly(occupied, [scaled], 1)
+        valid_polys.append(scaled)
 
     pad = max(4, round(0.015 * min(sh, sw)))
     apron_band = None
+    gutter_band = None
+    hull_rim_safe = None
+    rim_safe_occupied = None
+    raw_occupied_fraction = float((occupied > 0).mean())
     if occupied.any():
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))
-        outer_pad = max(pad + 6, round(0.11 * min(sh, sw)))
+        # Use a wider exclusion margin when sampling album pixels so a proposal
+        # starting inside a print's motif cannot leak its own white paper border into
+        # the page substrate estimate.
+        rim_safe_pad = max(pad + 6, round(0.042 * min(sh, sw)))
+        rim_safe_kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * rim_safe_pad + 1, 2 * rim_safe_pad + 1),
+        )
+        outer_pad = max(rim_safe_pad + 16, round(0.14 * min(sh, sw)))
         outer_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * outer_pad + 1, 2 * outer_pad + 1))
+        rim_safe_occupied = cv2.dilate(occupied, rim_safe_kernel)
         near_prints = cv2.dilate(occupied, outer_kernel) > 0
         occupied = cv2.dilate(occupied, kernel)
-        apron_band = near_prints & (occupied == 0)
+        apron_band = near_prints & (rim_safe_occupied == 0)
+        if len(valid_polys) >= 2:
+            # Pixels inside the convex hull of all photos are guaranteed inside the
+            # album page, completely free of external table/floor/ceiling background.
+            hull = cv2.convexHull(np.vstack(valid_polys))
+            hull_mask = cv2.fillConvexPoly(np.zeros((sh, sw), dtype=np.uint8), hull, 1) > 0
+            hull_rim_safe = hull_mask & (rim_safe_occupied == 0)
+            gutter_band = hull_mask & (occupied == 0)
 
     frame = np.zeros((sh, sw), dtype=bool)
     margin = max(2, round(0.01 * min(sh, sw)))
@@ -141,19 +162,27 @@ def estimate_page_substrate(
         if np.count_nonzero(free) < 80:
             return _empty_substrate(width, height)
 
-    # Prefer unoccupied pixels immediately surrounding the photos (album gutters and
-    # page apron) over the outer capture frame, which often contains a dark table/desk.
-    if apron_band is not None:
-        apron_free = free & apron_band
-        if np.count_nonzero(apron_free) >= 120:
-            ys, xs = np.nonzero(apron_free)
-            samples = lab[ys, xs]
-        else:
-            ys, xs = np.nonzero(free)
-            samples = lab[ys, xs]
-    else:
-        ys, xs = np.nonzero(free)
-        samples = lab[ys, xs]
+    # Choose substrate sample region:
+    # 1. Rim-safe pixels inside the photos' convex hull (guaranteed album page, zero table/rims).
+    # 2. On densely packed multi-photo pages (>= 55% photo coverage, e.g. 5-photo grids),
+    #    use inter-photo gutters inside the convex hull so outer floor tiles cannot contaminate.
+    # 3. Otherwise use rim-safe unoccupied page pixels (or apron fallback).
+    chosen = free
+    if hull_rim_safe is not None and np.count_nonzero(frame & hull_rim_safe) >= 250:
+        chosen = frame & hull_rim_safe
+    elif (
+        gutter_band is not None
+        and len(valid_polys) >= 3
+        and raw_occupied_fraction >= 0.60
+        and np.count_nonzero(free & gutter_band) >= 200
+    ):
+        chosen = free & gutter_band
+    elif rim_safe_occupied is not None and np.count_nonzero(frame & (rim_safe_occupied == 0)) >= 200:
+        chosen = frame & (rim_safe_occupied == 0)
+    elif apron_band is not None and np.count_nonzero(free & apron_band) >= 120:
+        chosen = free & apron_band
+    ys, xs = np.nonzero(chosen)
+    samples = lab[ys, xs]
 
     seed_median = np.median(samples, axis=0)
     seed_dist = np.linalg.norm(samples - seed_median, axis=1)
@@ -612,12 +641,12 @@ def is_substrate_masquerading_as_rim(
     """
     if substrate is None or not substrate.available or not substrate.is_pale():
         return False
-    tol = substrate.tolerance(scale=2.5, floor=3.5, ceiling=12.0)
+    tol = substrate.tolerance(scale=3.2, floor=5.5, ceiling=14.0)
     d_rim_bg = float(np.median(substrate.distance(rim_lab, strip_points)))
     d_out_bg = float(np.median(substrate.distance(outside_lab, outside_points)))
     # If the proposed "rim" matches the pale album substrate AND the outside is
     # noticeably further from substrate (a neighbor print or dark scan edge), it is a gutter!
-    if d_rim_bg <= tol and d_out_bg >= max(tol + 5.0, 2.0 * d_rim_bg + 4.0):
+    if d_rim_bg <= tol and d_out_bg >= max(tol + 6.0, 2.0 * d_rim_bg + 5.0):
         return True
     return False
 

@@ -27,6 +27,8 @@ def _side_line(
     allow_faint_step: bool = False,
     substrate: PageSubstrateModel | None = None,
     own_rim_lab: np.ndarray | None = None,
+    substrate_outer_only: bool = False,
+    max_slope: float = 0.13,
 ) -> tuple[np.ndarray | None, dict]:
     length = float(np.linalg.norm(end - start))
     along = (end - start) / length
@@ -34,12 +36,12 @@ def _side_line(
     positions = np.linspace(0.035, 0.965, min(112, max(24, int(length / 3))), dtype=np.float32) * length
     out_radius = radius
     in_radius = max(radius, inward_radius) if inward_radius is not None else radius
-    margin = 4 if (rim_color is not None or allow_faint_step) else 2
+    margin = 5 if substrate_outer_only else (4 if (rim_color is not None or allow_faint_step) else 2)
     offsets = np.arange(-out_radius - margin, in_radius + margin + 1, dtype=np.float32)
     coordinates = start + positions[:, None, None] * along + offsets[None, :, None] * inward
     valid = ((coordinates >= 0) & (coordinates <= np.array(image.shape[1::-1]) - 1)).all(axis=2)
     colors = cv2.remap(image, coordinates[:, :, 0].copy(), coordinates[:, :, 1].copy(), cv2.INTER_LINEAR)
-    if allow_faint_step:
+    if allow_faint_step or substrate_outer_only:
         lab = bgr_image_to_lab_float32(colors)
     else:
         lab = cv2.cvtColor(colors, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -97,6 +99,31 @@ def _side_line(
             p_peaks &= directed_p
         if np.mean(p_peaks.any(axis=1)) > np.mean(peaks.any(axis=1)):
             gradients, middle, peaks = plateau_grad, p_mid, p_peaks
+    if substrate_outer_only and substrate is not None and substrate.available and lab.shape[1] >= 10:
+        # Filter strictly for exterior-substrate -> non-substrate print transitions so
+        # internal photo texture and thin pen handwriting on the album page are ignored.
+        # Use a slightly looser tolerance to accommodate curved-page illumination falloff.
+        sub_tol = max(16.0, 3.2 * substrate.residual_p85 + 6.0)
+        bg_out = substrate.predict(coordinates[:, 2:-5, :])
+        bg_in = substrate.predict(coordinates[:, 5:-2, :])
+        d_out2 = np.linalg.norm(lab[:, 2:-5, :] - bg_out, axis=2)
+        d_out3 = np.linalg.norm(lab[:, 1:-6, :] - bg_out, axis=2)
+        d_in2 = np.linalg.norm(lab[:, 5:-2, :] - bg_in, axis=2)
+        d_in3 = np.linalg.norm(lab[:, 6:-1, :] - bg_in, axis=2)
+        out_smooth = np.linalg.norm(lab[:, 2:-5, :] - lab[:, 1:-6, :], axis=2) <= 7.0
+        ok_out = (d_out2 <= sub_tol) & (d_out3 <= sub_tol + 4.0) & out_smooth
+        step_in2 = np.linalg.norm(lab[:, 5:-2, :] - lab[:, 2:-5, :], axis=2)
+        step_in3 = np.linalg.norm(lab[:, 6:-1, :] - lab[:, 2:-5, :], axis=2)
+        ok_in = (
+            (d_in2 >= d_out2 + 5.0)
+            & (d_in3 >= d_out2 + 5.0)
+            & (step_in2 >= 6.0)
+            & (step_in3 >= 6.0)
+        )
+        ok_val = valid[:, 1:-6] & valid[:, 6:-1]
+        peaks[:, 2:-2] &= ok_out & ok_in & ok_val
+        peaks[:, :2] = False
+        peaks[:, -2:] = False
     if rim_color is not None:
         # Verify which side of a transition belongs to the paper of this print.
         # Blur and a cast-shadow boundary can otherwise outscore the print edge.
@@ -107,7 +134,8 @@ def _side_line(
         peaks[:, -1] = False
     strengths = np.where(peaks, middle, 0)
     # Keep competing peaks separate until a line has been supported across the side.
-    columns = np.argsort(strengths, axis=1, kind="stable")[:, -4:] + 1
+    top_k = 8 if (out_radius + in_radius) > 55 else 4
+    columns = np.argsort(strengths, axis=1, kind="stable")[:, -top_k:] + 1
     rows = np.arange(len(positions))[:, None]
     left, center, right = (gradients[rows, columns + shift] for shift in (-1, 0, 1))
     curvature = left + right - 2 * center
@@ -136,7 +164,7 @@ def _side_line(
     plausible = (
         (np.minimum(starts, ends) >= -out_radius - 0.5)
         & (np.maximum(starts, ends) <= in_radius + 0.5)
-        & (np.abs(slopes) <= 0.13)
+        & (np.abs(slopes) <= max_slope)
     )
     if min_offset is not None:
         plausible &= np.minimum(starts, ends) > min_offset
@@ -595,6 +623,291 @@ def _flanks_support_single_side_extension(
     return True
 
 
+def _discarded_strip_is_exterior(
+    image: np.ndarray,
+    start: np.ndarray,
+    end: np.ndarray,
+    cand_line: np.ndarray,
+    substrate: PageSubstrateModel | None,
+    own_rim: np.ndarray | None,
+    *,
+    strong_edge: bool,
+) -> tuple[bool, float, float]:
+    """Check whether a wider inward recovery only trims backing/exterior material.
+
+    Returns (is_exterior, mid_offset, p85_offset).
+    """
+    tangent = end - start
+    length = float(np.linalg.norm(tangent))
+    if length < 12.0:
+        return False, 0.0, 0.0
+    inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
+    positions = start + np.linspace(0.14, 0.86, 48, dtype=np.float32)[:, None] * tangent
+    projected = -(positions @ cand_line[:2] + cand_line[2]) / float(cand_line[:2] @ inward)
+    mid_offset = float(np.median(projected))
+    p85_offset = float(np.percentile(projected, 85))
+    if p85_offset <= 2.0:
+        return True, mid_offset, p85_offset
+    pos_mask = projected > 2.0
+    if int(np.count_nonzero(pos_mask)) < 8:
+        return True, mid_offset, p85_offset
+    positions = positions[pos_mask]
+    projected = projected[pos_mask]
+    upper = np.array(image.shape[1::-1], dtype=np.float32) - 1
+    offsets = np.column_stack((projected * 0.22, projected * 0.50, projected * 0.78))
+    coords = positions[:, None, :] + offsets[:, :, None] * inward
+    if np.any((coords < 0) | (coords > upper)):
+        return False, mid_offset, p85_offset
+    bgr = cv2.remap(image, coords[:, :, 0].astype(np.float32), coords[:, :, 1].astype(np.float32), cv2.INTER_LINEAR)
+    lab = bgr_image_to_lab_float32(bgr)
+    flat = lab.reshape(-1, 3)
+    med = np.median(flat, axis=0)
+    spread_p80 = float(np.percentile(np.linalg.norm(flat - med, axis=1), 80))
+
+    # Never trim away the print's own uniform pale paper border when the other fitted
+    # sides sit on that same uniform pale paper stock (even on a pale album page,
+    # trimming it would asymmetrically remove one side's paper border).
+    if own_rim is not None and _is_pale_stock(own_rim):
+        rim_dist = float(np.linalg.norm(med - own_rim))
+        if rim_dist <= 14.0 and spread_p80 <= 12.0:
+            return False, mid_offset, p85_offset
+
+    if substrate is not None and substrate.available:
+        tol = max(18.0, 3.0 * substrate.residual_p85 + 6.0)
+        sub_ok = substrate.distance(lab, coords).ravel() <= tol
+        if float(np.mean(sub_ok)) >= 0.55:
+            return True, mid_offset, p85_offset
+        chroma = np.linalg.norm(flat[:, 1:] - 128.0, axis=1)
+        dark_ext = (flat[:, 0] <= 115.0) & (chroma <= 42.0)
+        # Allow trimming dark table/frame exterior OR a mixed strip spanning both
+        # album substrate and dark table outside the page edge.
+        if strong_edge and float(np.mean(sub_ok | dark_ext)) >= 0.62:
+            return True, mid_offset, p85_offset
+        # Textured/ribbed pale album backing (e.g. vintage self-adhesive dots) combined
+        # with substrate or dark table has high texture spread and differs from smooth print stock.
+        ribbed_pale = (flat[:, 0] >= 145.0) & (chroma <= 42.0)
+        if (
+            strong_edge
+            and spread_p80 >= 12.0
+            and float(np.mean(sub_ok | dark_ext | ribbed_pale)) >= 0.72
+            and (own_rim is None or float(np.linalg.norm(med - own_rim)) >= 12.0)
+        ):
+            return True, mid_offset, p85_offset
+        return False, mid_offset, p85_offset
+
+    # Fallback when page substrate could not be estimated (e.g., heavily textured page):
+    if strong_edge and med[0] <= 115.0 and float(np.linalg.norm(med[1:] - 128.0)) <= 24.0:
+        return True, mid_offset, p85_offset
+    if (
+        strong_edge
+        and med[0] >= 145.0
+        and float(np.linalg.norm(med[1:] - 128.0)) <= 30.0
+        and (own_rim is None or float(np.linalg.norm(med - own_rim)) >= 14.0 or spread_p80 >= 12.0)
+    ):
+        return True, mid_offset, p85_offset
+    return False, mid_offset, p85_offset
+
+
+def _parallel_reseed(
+    start: np.ndarray,
+    end: np.ndarray,
+    opp_line: np.ndarray | None,
+    prev_line: np.ndarray | None = None,
+    next_line: np.ndarray | None = None,
+    max_clip: float = 160.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Re-orient a skewed proposal side parallel to its opposite edge and clip to fitted flanks."""
+    s_out, e_out = start.astype(np.float32), end.astype(np.float32)
+    raw_vec = e_out - s_out
+    raw_len = float(np.linalg.norm(raw_vec))
+    if raw_len < 12.0:
+        return s_out, e_out
+    raw_dir = raw_vec / raw_len
+    if opp_line is not None:
+        opp_dir = np.array([-opp_line[1], opp_line[0]], dtype=np.float32)
+        opp_norm = float(np.linalg.norm(opp_dir))
+        if opp_norm >= 1e-6:
+            opp_dir /= opp_norm
+            if float(opp_dir @ raw_dir) < 0.0:
+                opp_dir = -opp_dir
+            if float(opp_dir @ raw_dir) >= 0.85:
+                mid = 0.5 * (s_out + e_out)
+                s0 = float((s_out - mid) @ opp_dir)
+                s1 = float((e_out - mid) @ opp_dir)
+                if s1 - s0 >= 12.0:
+                    s_out = (mid + s0 * opp_dir).astype(np.float32)
+                    e_out = (mid + s1 * opp_dir).astype(np.float32)
+
+    # Clip floating overhangs beyond already-fitted adjacent edges so empty corners
+    # outside the print do not depress corner_support during coarse recovery.
+    seg_line = np.cross(np.array([s_out[0], s_out[1], 1.0]), np.array([e_out[0], e_out[1], 1.0]))
+    cur_len = float(np.linalg.norm(e_out - s_out))
+    if cur_len < 12.0:
+        return s_out, e_out
+    new_s, new_e = s_out, e_out
+    if prev_line is not None:
+        hit = np.cross(seg_line, prev_line)
+        if abs(hit[2]) > 1e-6:
+            pt = (hit[:2] / hit[2]).astype(np.float32)
+            if float(np.linalg.norm(pt - s_out)) <= max_clip:
+                new_s = pt
+    if next_line is not None:
+        hit = np.cross(seg_line, next_line)
+        if abs(hit[2]) > 1e-6:
+            pt = (hit[:2] / hit[2]).astype(np.float32)
+            if float(np.linalg.norm(pt - e_out)) <= max_clip:
+                new_e = pt
+    if float(np.linalg.norm(new_e - new_s)) >= 0.55 * cur_len and float((new_e - new_s) @ (e_out - s_out)) > 0:
+        return new_s, new_e
+    return s_out, e_out
+
+
+def _is_inverted_page_edge(
+    image: np.ndarray,
+    start: np.ndarray,
+    end: np.ndarray,
+    line: np.ndarray,
+    substrate: PageSubstrateModel | None,
+    own_rim: np.ndarray | None,
+) -> tuple[bool, float]:
+    """Return (True, opt_offset) if a line grabbed the album page's outer edge instead of the print.
+
+    When a photo sits near the boundary of a pale album page, the high-contrast edge
+    between the pale page and a dark table/floor/binding can outscore the true print
+    edge. Its signature is inverted polarity: pale album backing sits INSIDE the fitted
+    line while a much darker non-substrate region sits OUTSIDE it.
+    """
+    if substrate is None or not substrate.available or not substrate.is_pale():
+        return False, 0.0
+    tangent = end - start
+    length = float(np.linalg.norm(tangent))
+    if length < 12.0:
+        return False, 0.0
+    inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
+    first, last = _line_endpoints(start, end, line)
+    opt_first = first - 0.5 * inward
+    opt_last = last - 0.5 * inward
+    mid_prop = 0.5 * (start + end)
+    mid_opt = 0.5 * (opt_first + opt_last)
+    opt_offset = float(np.dot(mid_opt - mid_prop, inward))
+
+    positions = opt_first + np.linspace(0.15, 0.85, 36, dtype=np.float32)[:, None] * (opt_last - opt_first)
+    in_pts = np.stack((positions + 2.5 * inward, positions + 5.0 * inward), axis=1)
+    out_pts = np.stack((positions - 2.5 * inward, positions - 5.0 * inward), axis=1)
+    upper = np.array(image.shape[1::-1], dtype=np.float32) - 1
+    if np.any((in_pts < 0) | (in_pts > upper) | (out_pts < 0) | (out_pts > upper)):
+        return False, opt_offset
+
+    in_lab = bgr_image_to_lab_float32(
+        cv2.remap(image, in_pts[:, :, 0].astype(np.float32), in_pts[:, :, 1].astype(np.float32), cv2.INTER_LINEAR)
+    )
+    out_lab = bgr_image_to_lab_float32(
+        cv2.remap(image, out_pts[:, :, 0].astype(np.float32), out_pts[:, :, 1].astype(np.float32), cv2.INTER_LINEAR)
+    )
+    d_in = float(np.median(substrate.distance(in_lab, in_pts)))
+    d_out = float(np.median(substrate.distance(out_lab, out_pts)))
+    in_med = np.median(in_lab.reshape(-1, 3), axis=0)
+    out_med = np.median(out_lab.reshape(-1, 3), axis=0)
+    in_p80 = float(np.percentile(np.linalg.norm(in_lab.reshape(-1, 3) - in_med, axis=1), 80))
+
+    # Protect genuine smooth white-bordered prints if the other sides share the same stock.
+    if own_rim is not None and _is_pale_stock(own_rim):
+        if float(np.linalg.norm(in_med - own_rim)) <= 12.0 and in_p80 <= 10.0:
+            return False, opt_offset
+
+    tol_in = max(16.0, 3.0 * substrate.residual_p85 + 6.0)
+    pale_or_sub_inside = (
+        d_in <= tol_in
+        or (in_med[0] >= 160.0 and float(np.linalg.norm(in_med[1:] - 128.0)) <= 28.0 and d_in <= 36.0)
+    )
+    much_darker_outside = (
+        d_out >= max(tol_in + 14.0, 2.2 * d_in + 14.0)
+        and float(in_med[0] - out_med[0]) >= 22.0
+    )
+    # Also catch a shaded pale-page edge against a very dark table/floor/backdrop
+    # (on a pale album page, a real print's exterior is pale page, not a dark table).
+    shaded_page_to_dark_table = (
+        float(out_med[0]) <= 75.0
+        and float(in_med[0] - out_med[0]) >= 35.0
+        and d_out >= d_in + 30.0
+    )
+    return bool((pale_or_sub_inside and much_darker_outside) or shaded_page_to_dark_table), opt_offset
+
+
+def _side_near_neighbor(
+    start: np.ndarray,
+    end: np.ndarray,
+    neighbor_polygons: Sequence[np.ndarray],
+    reach: float,
+) -> bool:
+    """Return True when a neighboring print lies immediately outside this side."""
+    if not neighbor_polygons:
+        return False
+    tangent = end - start
+    length = float(np.linalg.norm(tangent))
+    if length < 12.0:
+        return False
+    inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
+    positions = start + np.linspace(0.15, 0.85, 16, dtype=np.float32)[:, None] * tangent
+    probes = np.vstack([positions - d * inward for d in (2.0, min(reach, 12.0))])
+    for poly in neighbor_polygons:
+        pts = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
+        if len(pts) < 3:
+            continue
+        low, high = pts.min(axis=0), pts.max(axis=0)
+        if np.any(probes.max(axis=0) < low) or np.any(probes.min(axis=0) > high):
+            continue
+        if sum(cv2.pointPolygonTest(pts, (float(px), float(py)), False) >= 0 for px, py in probes) >= 4:
+            return True
+    return False
+
+
+def _outward_recovery_is_safe(
+    image: np.ndarray,
+    start: np.ndarray,
+    end: np.ndarray,
+    cand_line: np.ndarray,
+    neighbor_polygons: Sequence[np.ndarray],
+    substrate: PageSubstrateModel | None,
+) -> bool:
+    """Ensure a coarse outward recovery stays inside the print and out of neighbors."""
+    tangent = end - start
+    length = float(np.linalg.norm(tangent))
+    if length < 12.0:
+        return False
+    inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
+    first, last = _line_endpoints(start, end, cand_line)
+    positions = first + np.linspace(0.15, 0.85, 32, dtype=np.float32)[:, None] * (last - first)
+    upper = np.array(image.shape[1::-1], dtype=np.float32) - 1
+    in_pts = positions + 2.5 * inward
+    out_pts = positions - 3.5 * inward
+    if np.any((in_pts < 0) | (in_pts > upper) | (out_pts < 0) | (out_pts > upper)):
+        return False
+    for poly in neighbor_polygons:
+        pts = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
+        if len(pts) < 3:
+            continue
+        low, high = pts.min(axis=0), pts.max(axis=0)
+        if np.any(in_pts.max(axis=0) < low) or np.any(in_pts.min(axis=0) > high):
+            continue
+        if sum(cv2.pointPolygonTest(pts, (float(px), float(py)), False) >= 0 for px, py in in_pts[::2]) >= 4:
+            return False
+    if substrate is not None and substrate.available:
+        in_lab = bgr_image_to_lab_float32(
+            cv2.remap(image, in_pts[:, 0:1].astype(np.float32), in_pts[:, 1:2].astype(np.float32), cv2.INTER_LINEAR)
+        )[:, 0]
+        out_lab = bgr_image_to_lab_float32(
+            cv2.remap(image, out_pts[:, 0:1].astype(np.float32), out_pts[:, 1:2].astype(np.float32), cv2.INTER_LINEAR)
+        )[:, 0]
+        d_in = float(np.median(substrate.distance(in_lab, in_pts)))
+        d_out = float(np.median(substrate.distance(out_lab, out_pts)))
+        tol = substrate.tolerance()
+        # Reject if inside the expanded edge is substrate while outside is non-substrate.
+        if d_in <= tol and d_out > max(tol + 4.0, 2.0 * d_in + 3.0):
+            return False
+    return True
+
+
 def refine_print_boundary(
     image: np.ndarray, proposal: np.ndarray, *, search_radius: int | None = None,
     neighbor_polygons: Sequence[np.ndarray] = (),
@@ -618,6 +931,11 @@ def refine_print_boundary(
             first, last = _line_endpoints(start, end, line) if line is not None else (start, end)
             if line is None or _pale_outside_strip(image, first, last):
                 alternate, retry = _side_line(image, first, last, wider, outward_only=True)
+                if alternate is None and line is not None and not retry["ambiguous"]:
+                    # Faint pale-paper edges on ribbed or pale pages can have low 1-px gradient.
+                    alternate, retry = _side_line(
+                        image, first, last, wider, outward_only=True, allow_faint_step=True,
+                    )
                 observation = None if alternate is None else _observe_print_rim(
                     image, first, last, alternate, minimum_transition=8 if line is None else 5,
                     substrate=substrate, neighbor_polygons=neighbor_polygons,
@@ -643,7 +961,7 @@ def refine_print_boundary(
                 result = fitted[index][1]
                 result.update(retry)
                 fitted[index] = alternate, result
-            maximum_excursion = wider + radius if replaces_any else wider
+            maximum_excursion = max(maximum_excursion, wider + radius if replaces_any else wider)
             if replaces_any and len(coherent) < 4:
                 rim_color = np.median([rings[index][2] for index in coherent], axis=0)
                 verified = set(coherent)
@@ -660,8 +978,10 @@ def refine_print_boundary(
                 if len(verified) < 4:
                     reasons.append("PRINT_OUTER_RIM_UNCERTAIN")
         elif len(coherent) == 1:
-            # Never jump outward on a single unsupported side unless both adjacent
-            # print flanks confirm continuous paper stock out to the expanded corners.
+            # Allow a single-side rim jump only when corroborated either by:
+            # (a) an unsupported side with stock distinct from substrate and confirmed flanks, or
+            # (b) a single motif-snapped side whose pale exterior matches the pale paper rim
+            #     already present on the other fitted sides, with confirmed flanks.
             index = coherent[0]
             alternate, retry, color, replaces_supported = rings[index]
             distinct_from_substrate = (
@@ -669,15 +989,172 @@ def refine_print_boundary(
                 or not substrate.available
                 or float(np.linalg.norm(color - substrate.median_lab)) >= max(10.0, 2.5 * substrate.residual_p85)
             )
+            matches_other_sides_paper = False
+            if replaces_supported:
+                own_rim = estimate_own_rim_lab(image, fitted, proposal, exclude_side=index)
+                if own_rim is not None and _is_pale_stock(own_rim) and float(np.linalg.norm(color - own_rim)) <= 14.0:
+                    matches_other_sides_paper = True
             if (
-                not replaces_supported
-                and distinct_from_substrate
+                ((not replaces_supported and distinct_from_substrate) or matches_other_sides_paper)
                 and _flanks_support_single_side_extension(image, proposal, fitted, index, alternate, color)
             ):
                 result = fitted[index][1]
                 result.update(retry)
                 fitted[index] = alternate, result
-                maximum_excursion = wider
+                maximum_excursion = max(maximum_excursion, wider + radius if replaces_supported else wider)
+
+    # Coarse 512px-mask inward overshoot recovery (3 rounds so newly recovered sides can
+    # parallel-reseed their opposite side and clip adjacent overhangs).
+    # Require at least one already-supported side so a floating seed with zero Pass-1
+    # anchor (e.g. inside a dark nested rectangle) fails closed rather than shrinking.
+    if search_radius is None and any(line is not None for line, _ in fitted):
+        # First, reject any Pass-1 side that actually snapped onto the album page's own
+        # outer edge (pale page inside, dark table/floor/binding outside) so it can be
+        # cleanly refit inward onto the real print boundary.
+        for index in range(4):
+            line, item = fitted[index]
+            if line is None:
+                continue
+            start, end = proposal[index], proposal[(index + 1) % 4]
+            if _side_near_neighbor(start, end, neighbor_polygons, float(radius)):
+                continue
+            own_rim = estimate_own_rim_lab(image, fitted, proposal, exclude_side=index)
+            is_page_edge, page_opt_off = _is_inverted_page_edge(image, start, end, line, substrate, own_rim)
+            if is_page_edge:
+                fitted[index] = None, {
+                    **item,
+                    "corner_support": None,
+                    "ambiguous": False,
+                    "rejected_album_page_edge_offset_px": round(page_opt_off, 2),
+                }
+
+        coarse_in = min(190, max(radius + 78, round(0.26 * float(sides.min()))))
+        coarse_out = min(28, max(radius + 6, round(0.06 * float(sides.min()))))
+        for _round in range(3):
+            recovered_any = False
+            for index in range(4):
+                line, item = fitted[index]
+                if line is not None or item["ambiguous"]:
+                    continue
+                start, end = proposal[index], proposal[(index + 1) % 4]
+                if _side_near_neighbor(start, end, neighbor_polygons, float(radius)):
+                    continue
+                opp_line, opp_info = fitted[(index + 2) % 4]
+                prev_line, prev_info = fitted[index - 1]
+                next_line, next_info = fitted[(index + 1) % 4]
+                opp_ok = opp_line is not None and opp_info.get("support", 0.0) >= 0.78
+                search_start, search_end = _parallel_reseed(
+                    start,
+                    end,
+                    opp_line if opp_ok else None,
+                    prev_line if (prev_line is not None and prev_info.get("support", 0.0) >= 0.78) else None,
+                    next_line if (next_line is not None and next_info.get("support", 0.0) >= 0.78) else None,
+                    max_clip=float(coarse_in),
+                )
+                coarse_max_slope = 0.13
+                own_rim = estimate_own_rim_lab(image, fitted, proposal, exclude_side=index)
+                min_off = item.get("rejected_album_page_edge_offset_px")
+                if min_off is not None:
+                    min_off = float(min_off) + 4.0
+
+                def _try_coarse(mo: float | None) -> tuple[np.ndarray | None, dict, bool]:
+                    c_sub, r_sub = (None, {})
+                    if substrate is not None and substrate.available:
+                        c_sub, r_sub = _side_line(
+                            image, search_start, search_end, coarse_out,
+                            inward_radius=coarse_in, min_offset=mo,
+                            substrate=substrate, substrate_outer_only=True,
+                            max_slope=coarse_max_slope,
+                        )
+                    if (
+                        c_sub is not None
+                        and not r_sub.get("ambiguous")
+                        and r_sub.get("support", 0.0) >= 0.68
+                        and (r_sub.get("corner_support") or 0) >= 0.18
+                    ):
+                        return c_sub, r_sub, True
+                    c_std, r_std = _side_line(
+                        image, search_start, search_end, coarse_out,
+                        inward_radius=coarse_in, min_offset=mo,
+                        max_slope=coarse_max_slope,
+                    )
+                    return c_std, r_std, False
+
+                cand, cand_res, used_sub = _try_coarse(min_off)
+                if cand is not None:
+                    inv_page, page_off = _is_inverted_page_edge(
+                        image, search_start, search_end, cand, substrate, own_rim,
+                    )
+                    if inv_page:
+                        # Retry strictly inward past the album-page outer edge (and any
+                        # adjacent ribbed glue-dot rows if the immediate band is ambiguous).
+                        for step_in in (6.0, 18.0, 30.0, 42.0):
+                            cand, cand_res, used_sub = _try_coarse(page_off + step_in)
+                            if (
+                                cand is not None
+                                and not cand_res.get("ambiguous")
+                                and cand_res.get("support", 0.0) >= 0.68
+                                and (cand_res.get("corner_support") or 0) >= 0.18
+                            ):
+                                inv_again, _ = _is_inverted_page_edge(
+                                    image, search_start, search_end, cand, substrate, own_rim,
+                                )
+                                if not inv_again:
+                                    break
+                            cand = None
+                elif cand_res.get("ambiguous"):
+                    # Parallel exterior features (e.g. album-page edge + ribbed adhesive rows)
+                    # can compete with the real print edge in the outer band. Step inward only
+                    # when the skipped band is verified exterior backing/table below.
+                    base_mo = 0.0 if min_off is None else float(min_off)
+                    for step_in in (8.0, 20.0):
+                        c_try, r_try, sub_try = _try_coarse(base_mo + step_in)
+                        if (
+                            c_try is not None
+                            and not r_try.get("ambiguous")
+                            and r_try.get("support", 0.0) >= 0.78
+                            and (r_try.get("corner_support") or 0) >= 0.40
+                        ):
+                            inv_again, _ = _is_inverted_page_edge(
+                                image, search_start, search_end, c_try, substrate, own_rim,
+                            )
+                            if not inv_again:
+                                cand, cand_res, used_sub = c_try, r_try, sub_try
+                                break
+                if (
+                    cand is None
+                    or cand_res.get("ambiguous")
+                    or cand_res.get("support", 0.0) < 0.68
+                    or (cand_res.get("corner_support") or 0) < 0.18
+                ):
+                    continue
+                strong_edge = cand_res["support"] >= 0.80 and (cand_res["corner_support"] or 0) >= 0.35
+                is_exterior, mid_offset, p85_offset = _discarded_strip_is_exterior(
+                    image, start, end, cand, substrate, own_rim, strong_edge=strong_edge,
+                )
+                # Accept either:
+                # (a) clean inward overshoot trimming (mid_offset > 2 and discarded strip is exterior), or
+                # (b) near-Pass-1 recovery where a crisp edge (sup >= 0.92, cs >= 0.80) only missed Pass 1
+                #     because one corner slightly exceeded the small Pass-1 radius on a coarse 512px mask.
+                near_pass1 = (
+                    cand_res["support"] >= 0.92
+                    and (cand_res["corner_support"] or 0) >= 0.80
+                    and 0.0 <= mid_offset <= max(float(radius), 12.0)
+                    and p85_offset <= max(float(radius) + 12.0, 24.0)
+                    and (own_rim is None or not _is_pale_stock(own_rim) or is_exterior)
+                )
+                if (mid_offset > 2.0 and is_exterior) or near_pass1:
+                    merged = {
+                        **item,
+                        **cand_res,
+                        "coarse_inward_recovery": True,
+                        "coarse_substrate_guided": used_sub,
+                    }
+                    fitted[index] = cand, merged
+                    maximum_excursion = max(maximum_excursion, coarse_in)
+                    recovered_any = True
+            if not recovered_any:
+                break
 
     # Coupled optical-edge ownership check: reject any side that jumped across a
     # narrow album gap onto a neighboring print's edge and refit strictly on this print's side.

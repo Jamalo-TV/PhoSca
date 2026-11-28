@@ -10,6 +10,15 @@
       },
       "training_run": "development_visual_screen_warm_finetune",
       "training_data": "Legacy labels and visually screened approximate development drafts only"
+    },
+    "mixed-legacy-512.onnx": {
+      "sha256": "1e95a1a90ff897df7099ff80675186ec1d8145f7bb07559fe918b3dd3a6db748",
+      "license": "AGPL-3.0-only (local Ultralytics YOLO11n-seg generalized mixed-album model)",
+      "input": {
+        "layout": "NCHW",
+        "width": 512,
+        "height": 512
+      }
     }
   }
 }
