@@ -88,8 +88,9 @@ def copy_split(images_by_stem: dict[str, Path], labels_by_stem: dict[str, Path],
 
 
 def write_data_yaml(path: Path, dataset_dir: Path) -> None:
+    root = "" if path.parent == dataset_dir else f"path: {dataset_dir.as_posix()}\n"
     path.write_text(
-        f"path: {dataset_dir.as_posix()}\ntrain: images/train\nval: images/val\nnc: 1\nnames: ['photo']\n",
+        f"{root}train: images/train\nval: images/val\nnc: 1\nnames: ['photo']\n",
         encoding="utf-8",
     )
 
@@ -106,6 +107,8 @@ def prepare_dataset(
     val_list: Path | None = None,
     golden_list: Path | None = None,
     require_labels: bool = False,
+    reviewed_only: bool = False,
+    data_yaml: Path | None = None,
 ) -> SplitManifest:
     images = image_files(source_images)
     if not images:
@@ -113,6 +116,8 @@ def prepare_dataset(
     labels = sorted(source_labels.glob("*.txt")) if source_labels is not None and source_labels.exists() else []
     images_by_stem = {path.stem: path for path in images}
     labels_by_stem = {path.stem: path for path in labels}
+    if reviewed_only:
+        images = [path for path in images if path.stem in labels_by_stem]
     train, val, golden = choose_split_stems(
         images,
         seed=seed,
@@ -143,7 +148,7 @@ def prepare_dataset(
     if require_labels and missing_labels:
         raise SystemExit(f"Missing train/val labels: {', '.join(sorted(missing_labels))}")
 
-    data_yaml = output_dataset.parent / "data.yaml"
+    data_yaml = data_yaml or output_dataset.parent / "data.yaml"
     write_data_yaml(data_yaml, output_dataset)
     manifest = SplitManifest(
         source_images=str(source_images),

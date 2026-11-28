@@ -3,16 +3,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from PIL import Image
 
 from app.config import Settings, get_settings
 from app.core.auth import Principal, get_principal, require_write_principal
 from app.database import get_async_session
-from app.models import AuditLog, ExtractedPhoto, OCRResult, Page, PhotoStatus, ProcessingRun, StageRun
+from app.models import AuditLog, ExtractedPhoto, OCRResult, Page, PageStatus, PhotoStatus, ProcessingRun, StageRun
+from app.pipeline.decisions import is_reviewed_non_print
+from app.pipeline.exif import read_display_exif
 from app.pipeline.image_ops import normalized_box_to_pixels
 from app.pipeline.perspective import validate_review_quads
 from app.pipeline.presets import available_presets
@@ -26,6 +28,7 @@ from app.pipeline.variants import (
 from app.schemas import BoundingBoxUpdate, OCRRead, OCRUpdate, PhotoDetail, PhotoRead
 from app.schemas.common import PrintSizeMM
 from app.services.pipeline import (
+    refresh_page_review_status,
     deduplication_task_logic,
     enhancement_task_logic,
     persistence_task_logic,
@@ -49,14 +52,25 @@ async def _photo_for_principal(
     return photo
 
 
-async def _page_for_principal(session: AsyncSession, page_id: UUID, principal: Principal | None) -> Page:
+async def _page_for_principal(
+    session: AsyncSession, page_id: UUID, principal: Principal | None, *, for_update: bool = False,
+) -> Page:
     query = select(Page).where(Page.id == page_id)
     if principal is not None:
         query = query.where(Page.album.has(tenant_id=principal.tenant_id))
+    if for_update:
+        query = query.with_for_update()
     page = await session.scalar(query)
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found.")
     return page
+
+
+def _image_path(photo: ExtractedPhoto, variant: str) -> Path:
+    path = variant_path_from_photo(photo, variant)
+    if not path or not Path(path).is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file not found.")
+    return Path(path)
 
 
 def _photo_urls(photo: ExtractedPhoto) -> dict[str, str | None]:
@@ -166,17 +180,30 @@ async def get_photo_image(
 ) -> FileResponse:
     photo = await _photo_for_principal(session, photo_id, principal)
     selected_variant = variant or released_variant_from_photo(photo)
-    selected_path = variant_path_from_photo(photo, selected_variant)
-    if not selected_path or not Path(selected_path).exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file not found.")
+    selected_path = _image_path(photo, selected_variant)
     preview = selected_variant == MOTIF_REVIEW_PREVIEW
     return FileResponse(
         selected_path,
         media_type="image/png" if preview else "image/jpeg",
-        filename=Path(selected_path).name,
+        filename=selected_path.name,
         content_disposition_type="inline",
         headers={"Cache-Control": "private, no-store"} if preview else None,
     )
+
+
+@router.get("/photos/{photo_id}/exif")
+async def get_photo_exif(
+    photo_id: UUID,
+    variant: str | None = Query(default=None, pattern="^[a-zA-Z0-9_-]+$"),
+    session: AsyncSession = Depends(get_async_session),
+    principal: Principal | None = Depends(get_principal),
+) -> dict:
+    photo = await _photo_for_principal(session, photo_id, principal)
+    path = _image_path(photo, variant or released_variant_from_photo(photo))
+    try:
+        return read_display_exif(path)
+    except OSError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file could not be read.") from exc
 
 
 @router.get("/photos/{photo_id}/variants")
@@ -234,6 +261,61 @@ async def update_photo_bounding_box(
     principal: Principal | None = Depends(require_write_principal),
 ) -> ExtractedPhoto:
     photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
+    return await _save_photo_geometry(session, photo, payload, settings)
+
+
+@router.put("/pages/{page_id}/photos/{photo_id}", response_model=PhotoRead)
+async def add_photo_detection(
+    page_id: UUID,
+    photo_id: UUID,
+    payload: BoundingBoxUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+    principal: Principal | None = Depends(require_write_principal),
+) -> ExtractedPhoto:
+    page = await _page_for_principal(session, page_id, principal, for_update=True)
+    if page.status in {PageStatus.uploaded, PageStatus.queued, PageStatus.processing}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Wait for page analysis to finish before adding a photo.")
+    photo = await session.get(ExtractedPhoto, photo_id)
+    if photo is not None:
+        if photo.page_id != page_id:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This photo ID is already in use.")
+        if photo.status != PhotoStatus.pending:
+            return photo
+        return await _save_photo_geometry(session, photo, payload, settings)
+    photo = ExtractedPhoto(
+        id=photo_id, page_id=page.id, album_id=page.album_id, storage_path="", bounding_box={},
+        enhancement_applied={}, status=PhotoStatus.pending, geometry_valid=False,
+    )
+    session.add(photo)
+    session.add(AuditLog(entity_type="photo", entity_id=photo_id, action="detection_added", details={"page_id": str(page_id)}))
+    return await _save_photo_geometry(session, photo, payload, settings)
+
+
+@router.delete("/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_photo_detection(
+    photo_id: UUID,
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+    principal: Principal | None = Depends(require_write_principal),
+) -> Response:
+    photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
+    metadata = dict(photo.enhancement_applied or {})
+    if not is_reviewed_non_print(metadata.get("review_rejected_detection"), photo.bounding_box, photo.segmentation_mask):
+        metadata["review_rejected_detection"] = {
+            "bounding_box": deepcopy(photo.bounding_box), "segmentation_mask": deepcopy(photo.segmentation_mask),
+        }
+        photo.enhancement_applied = metadata
+        await session.execute(update(OCRResult).where(OCRResult.photo_id == photo.id).values(photo_id=None))
+        session.add(AuditLog(entity_type="photo", entity_id=photo.id, action="detection_removed", details={"page_id": str(photo.page_id)}))
+        await refresh_page_review_status(session, photo.page_id, settings)
+        await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _save_photo_geometry(
+    session: AsyncSession, photo: ExtractedPhoto, payload: BoundingBoxUpdate, settings: Settings,
+) -> ExtractedPhoto:
     before = _geometry_snapshot(photo)
     box = payload.bounding_box.as_dict()
     if box["x2"] <= box["x1"] or box["y2"] <= box["y1"]:
@@ -329,13 +411,15 @@ async def update_photo_bounding_box(
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     refreshed = await _restore_review_provenance(session, photo.id, review_provenance)
-    if correction.get("review_required"):
-        return refreshed
-    await enhancement_task_logic(session, photo.id, settings)
-    await _restore_review_provenance(session, photo.id, review_provenance)
-    await deduplication_task_logic(session, photo.id, settings)
-    await persistence_task_logic(session, photo.id, settings)
-    return await _restore_review_provenance(session, photo.id, review_provenance)
+    if not correction.get("review_required"):
+        await enhancement_task_logic(session, photo.id, settings)
+        await _restore_review_provenance(session, photo.id, review_provenance)
+        await deduplication_task_logic(session, photo.id, settings)
+        await persistence_task_logic(session, photo.id, settings)
+        refreshed = await _restore_review_provenance(session, photo.id, review_provenance)
+    await refresh_page_review_status(session, photo.page_id, settings)
+    await session.commit()
+    return refreshed
 
 
 @router.patch("/ocr/{ocr_id}", response_model=OCRRead)
@@ -373,6 +457,8 @@ async def reprocess_photo(
     principal: Principal | None = Depends(require_write_principal),
 ) -> ExtractedPhoto:
     photo = await _photo_for_principal(session, photo_id, principal)
+    if is_reviewed_non_print((photo.enhancement_applied or {}).get("review_rejected_detection"), photo.bounding_box, photo.segmentation_mask):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This detection has been removed.")
     correction = await perspective_correction_task_logic(session, photo.id, settings)
     if correction.get("review_required"):
         return await session.get(ExtractedPhoto, photo_id)

@@ -10,6 +10,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import Settings, get_settings
 from app.core.auth import Principal, get_principal
 from app.database import get_async_session
 from app.models import (
@@ -24,6 +25,7 @@ from app.models import (
 )
 from app.pipeline.variants import variant_path_from_photo, variant_urls, variants_from_metadata
 from app.schemas import ReviewItem
+from app.services.pipeline import refresh_page_review_status
 
 router = APIRouter(prefix="/api/v1/review", tags=["review"])
 
@@ -153,7 +155,7 @@ async def _task_context(
         photos = (
             await session.scalars(
                 select(ExtractedPhoto)
-                .where(ExtractedPhoto.page_id == page.id)
+                .where(ExtractedPhoto.page_id == page.id, ExtractedPhoto.active_detection())
                 .order_by(ExtractedPhoto.created_at.asc())
             )
         ).all()
@@ -382,6 +384,7 @@ async def add_review_event(
     payload: MobileReviewAnswer,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
 ):
     if payload.answer not in ALLOWED_ANSWERS[payload.task_type]:
         raise HTTPException(
@@ -429,6 +432,8 @@ async def add_review_event(
     session.add(event)
     _apply_review_decision(event, payload, context)
     try:
+        if payload.task_type == "geometry" and payload.answer == "correct" and context["photo"].status == PhotoStatus.completed:
+            await refresh_page_review_status(session, context["photo"].page_id, settings)
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -588,7 +593,7 @@ async def get_review_queue(
             photos = (
                 await session.scalars(
                     select(ExtractedPhoto)
-                    .where(ExtractedPhoto.page_id == page.id)
+                    .where(ExtractedPhoto.page_id == page.id, ExtractedPhoto.active_detection())
                     .order_by(ExtractedPhoto.created_at.asc())
                 )
             ).all()
@@ -606,7 +611,7 @@ async def get_review_queue(
                 )
             )
     elif review_type == "geometry":
-        query = select(ExtractedPhoto)
+        query = select(ExtractedPhoto).where(ExtractedPhoto.active_detection())
         if album_id:
             query = query.where(ExtractedPhoto.album_id == album_id)
         if principal is not None:
@@ -671,7 +676,9 @@ async def get_review_queue(
             )
     else:
         reviewed = _completed_review_exists("enhancement", ExtractedPhoto.id)
-        query = select(ExtractedPhoto).where(ExtractedPhoto.original_storage_path.is_not(None), ~reviewed)
+        query = select(ExtractedPhoto).where(
+            ExtractedPhoto.original_storage_path.is_not(None), ExtractedPhoto.active_detection(), ~reviewed,
+        )
         if album_id:
             query = query.where(ExtractedPhoto.album_id == album_id)
         if principal is not None:

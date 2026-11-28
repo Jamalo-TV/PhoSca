@@ -26,7 +26,9 @@ IMAGE_MEDIA_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if not (REPO_ROOT / "scripts").is_dir():
+    REPO_ROOT = REPO_ROOT.parent
 
 router = APIRouter(
     prefix="/api/v1/training/segmentation",
@@ -136,7 +138,8 @@ def _unique_upload_path(original_filename: str, extension: str, settings: Settin
     stem = Path(clean).stem[:180] or "album-page"
     candidate = _image_dir(settings) / f"{stem}{extension}"
     index = 2
-    while candidate.exists():
+    existing_stems = {path.stem.casefold() for path in _image_files(settings)}
+    while candidate.stem.casefold() in existing_stems:
         candidate = _image_dir(settings) / f"{stem}-{index}{extension}"
         index += 1
     return candidate
@@ -320,9 +323,9 @@ async def detect_training_labels(filename: str, settings: Settings = Depends(get
 @router.post("/prepare")
 async def prepare_training_dataset(settings: Settings = Depends(get_settings)) -> dict:
     workspace = _workspace(settings)
-    labels = sorted((workspace / "labels").glob("*.txt"))
-    if not labels:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No labels found.")
+    saved_count = sum(_label_path_for_image(image, settings).is_file() for image in _image_files(settings))
+    if saved_count < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Save labels for at least two pages before preparing the dataset.")
     scripts_dir = REPO_ROOT / "scripts"
     import sys
 
@@ -331,15 +334,21 @@ async def prepare_training_dataset(settings: Settings = Depends(get_settings)) -
     from prepare_yolo_dataset import prepare_dataset
     from validate_yolo_dataset import validate_dataset
 
+    export = workspace / "exports" / "dataset"
+    dataset = export / "yolo_dataset"
+    golden = export / "golden_fixtures"
+    data_yaml = dataset / "data.yaml"
     manifest = prepare_dataset(
         source_images=workspace / "images",
         source_labels=workspace / "labels",
-        output_dataset=REPO_ROOT / "data" / "yolo_dataset",
-        golden_dir=REPO_ROOT / "data" / "golden_fixtures",
+        output_dataset=dataset,
+        golden_dir=golden,
         seed=42,
-        val_count=5,
-        golden_count=10,
+        val_count=max(1, min(5, saved_count // 5)),
+        golden_count=min(10, saved_count // 5),
         require_labels=True,
+        reviewed_only=True,
+        data_yaml=data_yaml,
     )
-    report = validate_dataset(REPO_ROOT / "data" / "data.yaml", root=REPO_ROOT / "data" / "yolo_dataset", golden_dir=REPO_ROOT / "data" / "golden_fixtures")
+    report = validate_dataset(data_yaml, root=dataset, golden_dir=golden)
     return {"manifest": manifest.__dict__, "validation": report.as_dict()}

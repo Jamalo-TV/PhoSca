@@ -10,6 +10,7 @@ from validate_yolo_dataset import validate_dataset
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train and export PhoSca's one-class photo segmentation model.")
     parser.add_argument("--data", type=Path, default=Path("data/data.yaml"), help="Ultralytics dataset YAML with polygon labels.")
+    parser.add_argument("--golden-dir", type=Path, default=Path("data/golden_fixtures"), help="Held-out examples to check for leakage.")
     parser.add_argument("--base-model", default="yolo11n-seg.pt", help="YOLO segmentation checkpoint to fine-tune.")
     parser.add_argument("--project", type=Path, default=Path("runs/phosca-segmentation"), help="Training output directory.")
     parser.add_argument("--name", default="photo-seg", help="Run name inside --project.")
@@ -28,7 +29,7 @@ def main() -> None:
     args = parse_args()
     if not args.data.exists():
         raise SystemExit(f"Dataset YAML not found: {args.data}")
-    dataset_report = validate_dataset(args.data)
+    dataset_report = validate_dataset(args.data, golden_dir=args.golden_dir)
     if not dataset_report.valid:
         raise SystemExit("YOLO dataset is not trainable yet. Run scripts/validate_yolo_dataset.py for details.")
 

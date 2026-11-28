@@ -1,6 +1,18 @@
 # PhoSca Segmentation Training Workspace
 
-This folder is the low-friction workspace for the dedicated YOLO segmentation model.
+PhoSca uses the configured `YOLO_MODEL_PATH` model to detect prints on album pages. The **Training** tab prepares example pages and labels for a new model.
+
+1. Open **Training → Upload Images** and select album-page images. Select a page to load the detector’s suggested outlines.
+2. Drag the corners to the outside paper edge of each print. Use **Add polygon** for missed prints and **Delete polygon** for stray outlines. Click **Save** for each reviewed page.
+3. Click **Prepare Dataset** to export and validate the saved examples. The export needs at least two labelled pages to make training and validation splits.
+
+To train a candidate from the exported dataset, run this from the project root in a Python environment with Ultralytics installed.
+
+```powershell
+python scripts/train_segmentation_model.py --data data/segmentation_training/exports/dataset/yolo_dataset/data.yaml --golden-dir data/segmentation_training/exports/dataset/golden_fixtures --export models/yolov8-seg-album-candidate.onnx
+```
+
+Evaluate the candidate before deploying it. To activate it in Docker, set `YOLO_MODEL_PATH` to `/app/models/yolov8-seg-album-candidate.onnx`, register its checksum in `models/manifest.json` when model registration is required, and restart the backend and workers. Confidence calibration must match the new model when calibration is enabled.
 
 ## Folders
 

@@ -2,8 +2,13 @@ import { Download } from "lucide-react";
 import { useState } from "react";
 
 export const cropModeLabels = {
-  full_print: "Ganzer Abzug",
-  image_only: "Nur Bildmotiv",
+  full_print: "Mit Fotorand",
+  image_only: "Ohne Fotorand",
+};
+
+export const cropModeDescriptions = {
+  full_print: "Der Zuschnitt endet an der Papierkante des Fotos. Der aufgedruckte Rand bleibt sichtbar.",
+  image_only: "Der Zuschnitt endet dort, wo das Motiv beginnt. Der aufgedruckte Rand wird abgeschnitten.",
 };
 
 export function getCropModes(photo) {
@@ -33,7 +38,7 @@ const reviewMessages = {
   BORDER_PROTECTED_CONTENT_VETO: "An der Motivgrenze könnten Bildinhalte liegen. Prüfe den Zuschnitt.",
 };
 
-export function CropVariants({ photo, hidden = false }) {
+export function CropVariants({ photo, hidden = false, onReview }) {
   const [mode, setMode] = useState(() => !photo.urls?.full_print && photo.urls?.image_only ? "image_only" : "full_print");
   const label = cropModeLabels[mode];
   const result = getCropModes(photo)?.[mode];
@@ -54,6 +59,7 @@ export function CropVariants({ photo, hidden = false }) {
           </button>
         ))}
       </div>
+      <p className="crop-mode-description">{cropModeDescriptions[mode]}</p>
       {url ? (
         <>
           <img key={url} className="crop-variant-image" src={url} alt={label} />
@@ -66,6 +72,7 @@ export function CropVariants({ photo, hidden = false }) {
           <p className="crop-mode-status" role="status">{reviewMessage}</p>
           {preview && <img className="crop-variant-image" src={preview}
             alt={mode === "image_only" ? "Konturgetreue Motivvorschau zur Prüfung" : "Vorschau zur Prüfung"} />}
+          {onReview && <button className="crop-download" type="button" onClick={() => onReview(photo, mode)}>Zuschnitt prüfen</button>}
         </>
       )}
     </section>

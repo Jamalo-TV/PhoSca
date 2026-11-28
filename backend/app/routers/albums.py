@@ -50,15 +50,15 @@ async def list_albums(
     albums = (await session.scalars(query.order_by(Album.created_at.desc()))).all()
     results: list[AlbumStats] = []
     for album in albums:
-        photos_extracted = await session.scalar(select(func.count(ExtractedPhoto.id)).where(ExtractedPhoto.album_id == album.id))
+        photo_count = select(func.count(ExtractedPhoto.id)).where(
+            ExtractedPhoto.album_id == album.id, ExtractedPhoto.active_detection(),
+        )
+        photos_extracted = await session.scalar(photo_count)
         review_pages = await session.scalar(
             select(func.count(Page.id)).where(Page.album_id == album.id, Page.status == PageStatus.review_needed)
         )
         review_photos = await session.scalar(
-            select(func.count(ExtractedPhoto.id)).where(
-                ExtractedPhoto.album_id == album.id,
-                ExtractedPhoto.status == PhotoStatus.review_needed,
-            )
+            photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed)
         )
         results.append(
             AlbumStats(
@@ -139,10 +139,13 @@ async def get_album(
     principal: Principal | None = Depends(get_principal),
 ) -> AlbumStats:
     album = await album_for_principal(session, album_id, principal)
-    photos_extracted = await session.scalar(select(func.count(ExtractedPhoto.id)).where(ExtractedPhoto.album_id == album.id))
+    photo_count = select(func.count(ExtractedPhoto.id)).where(
+        ExtractedPhoto.album_id == album.id, ExtractedPhoto.active_detection(),
+    )
+    photos_extracted = await session.scalar(photo_count)
     review_pages = await session.scalar(select(func.count(Page.id)).where(Page.album_id == album.id, Page.status == PageStatus.review_needed))
     review_photos = await session.scalar(
-        select(func.count(ExtractedPhoto.id)).where(ExtractedPhoto.album_id == album.id, ExtractedPhoto.status == PhotoStatus.review_needed)
+        photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed)
     )
     return AlbumStats(
         id=album.id,
@@ -191,7 +194,7 @@ async def list_album_photos(
     principal: Principal | None = Depends(get_principal),
 ) -> list[ExtractedPhoto]:
     await album_for_principal(session, album_id, principal)
-    query = select(ExtractedPhoto).where(ExtractedPhoto.album_id == album_id)
+    query = select(ExtractedPhoto).where(ExtractedPhoto.album_id == album_id, ExtractedPhoto.active_detection())
     if status_filter is not None:
         query = query.where(ExtractedPhoto.status == status_filter)
     if needs_review is True:

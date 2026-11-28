@@ -33,7 +33,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-Upload-Retry", "Content-Range", "X-Upload-ID", "X-Filename"],
     )
 
@@ -48,7 +48,7 @@ def create_app() -> FastAPI:
         finally:
             structlog.contextvars.clear_contextvars()
 
-        if request.method in {"POST", "PATCH", "DELETE"} and request.url.path.startswith("/api/v1") and response.status_code < 500:
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/v1") and response.status_code < 500:
             try:
                 async with get_session_factory()() as session:
                     session.add(

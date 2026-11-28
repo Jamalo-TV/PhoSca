@@ -151,6 +151,10 @@ class ExtractedPhoto(Base, TimestampMixin):
     duplicate_source: Mapped["ExtractedPhoto | None"] = relationship(remote_side=[id])
     ocr_results: Mapped[list["OCRResult"]] = relationship(back_populates="photo")
 
+    @classmethod
+    def active_detection(cls):
+        return cls.enhancement_applied["review_rejected_detection"].as_string().is_(None)
+
 
 class OCRResult(Base, TimestampMixin):
     __tablename__ = "ocr_results"

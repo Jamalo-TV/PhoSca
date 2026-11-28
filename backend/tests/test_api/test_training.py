@@ -72,6 +72,25 @@ async def test_segmentation_training_preannotate_endpoint(client) -> None:
     assert isinstance(body["polygons"], list)
 
 
+async def test_prepare_training_exports_only_saved_pages(client, tmp_path) -> None:
+    base_url = "/api/v1/training/segmentation"
+    points = [{"x": x, "y": y} for x, y in [(0.1, 0.1), (0.8, 0.1), (0.8, 0.8), (0.1, 0.8)]]
+    for filename in ("reviewed-a.png", "reviewed-b.png", "unreviewed.png"):
+        upload = await client.post(f"{base_url}/images", files=[("files", (filename, png_bytes(), "image/png"))])
+        assert upload.status_code == 201
+        if filename.startswith("reviewed"):
+            saved = await client.put(f"{base_url}/images/{filename}/labels", json={"polygons": [{"points": points}]})
+            assert saved.status_code == 200
+
+    result = await client.post(f"{base_url}/prepare")
+    assert result.status_code == 200, result.text
+    assert result.json()["validation"]["valid"]
+    manifest = result.json()["manifest"]
+    assert sorted(manifest["train"] + manifest["val"]) == ["reviewed-a", "reviewed-b"]
+    config = tmp_path / "segmentation_training" / "exports" / "dataset" / "yolo_dataset" / "data.yaml"
+    assert "path:" not in config.read_text(encoding="utf-8")
+
+
 async def test_training_suggestions_are_current_and_yield_to_saved_labels(client, tmp_path) -> None:
     filename = "café #1.png"
     base_url = "/api/v1/training/segmentation/images"

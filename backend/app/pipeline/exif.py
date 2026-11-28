@@ -1,7 +1,9 @@
 from pathlib import Path
 import shutil
+from struct import error as StructError
 
 import piexif
+from PIL import Image
 
 
 DEVICE_TAGS = {
@@ -19,6 +21,30 @@ DEVICE_TAGS = {
         piexif.ExifIFD.LensSerialNumber,
     ],
 }
+
+
+def read_display_exif(path: Path) -> dict:
+    with Image.open(path) as image:
+        width, height = image.size
+        raw_exif = image.info.get("exif")
+        tags = {}
+        if raw_exif:
+            try:
+                data = piexif.load(raw_exif)
+                for label, group, tag in (
+                    ("description", "0th", piexif.ImageIFD.ImageDescription),
+                    ("date_time", "0th", piexif.ImageIFD.DateTime),
+                    ("date_time_original", "Exif", piexif.ExifIFD.DateTimeOriginal),
+                    ("orientation", "0th", piexif.ImageIFD.Orientation),
+                ):
+                    value = data[group].get(tag)
+                    if isinstance(value, bytes):
+                        value = value.decode("utf-8", errors="replace").strip("\x00 ")
+                    if value:
+                        tags[label] = value
+            except (ValueError, TypeError, KeyError, IndexError, OSError, StructError):
+                pass
+        return {"width": width, "height": height, "tags": tags}
 
 
 def write_caption_exif(image_path: Path, caption: str | None, *, output_path: Path | None = None) -> dict:

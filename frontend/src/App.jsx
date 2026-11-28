@@ -10,20 +10,25 @@ import {
   Loader2,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Search,
+  Trash2,
   Upload,
   X,
+  ZoomIn,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  addPhotoDetection,
   analyzeAlbumNow,
   createAlbum,
   deleteSegmentationTrainingImage,
   detectSegmentationTrainingLabels,
   getPageOcr,
   getPhoto,
+  getPhotoExif,
   getReviewQueue,
   getSegmentationTrainingLabels,
   hasPhotoCrop,
@@ -34,16 +39,18 @@ import {
   patchBoundingBox,
   patchOcr,
   prepareSegmentationTrainingDataset,
+  removePhotoDetection,
   reprocessPhoto,
   saveSegmentationTrainingLabels,
   search,
+  submitReviewEvent,
   uploadSegmentationTrainingImages,
   uploadFileChunked,
   uploadFiles,
 } from "./api.js";
 import { queueUpload, retryQueuedUploads } from "./offlineQueue.js";
 import MobileApp from "./MobileApp.jsx";
-import { CropVariants, cropModeLabels, getCropModes } from "./CropVariants.jsx";
+import { CropVariants, cropModeDescriptions, cropModeLabels, getCropModes } from "./CropVariants.jsx";
 import { PrintSizeFields, parsePrintSize, printSizeInputs } from "./PrintSizeFields.jsx";
 
 const tabs = [
@@ -91,6 +98,15 @@ function variantLabel(name) {
   return cropModeLabels[name] || name.replaceAll("_", " ");
 }
 
+function needsPhotoReview(photo) {
+  return photo.status === "review_needed" || Object.values(getCropModes(photo) || {}).some((mode) => mode?.status === "review_needed");
+}
+
+function photoReviewMode(photo) {
+  const modes = getCropModes(photo);
+  return modes?.full_print?.status === "ready" && modes?.image_only?.status === "review_needed" ? "image_only" : "full_print";
+}
+
 function availableVariantEntries(detail) {
   return Object.entries(detail?.urls || {}).filter(([, url]) => Boolean(url));
 }
@@ -107,7 +123,7 @@ function fileSizeLabel(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function PhotoCompareModal({ detail, imageSrc, title = "Photo", onClose }) {
+function PhotoCompareModal({ detail, imageSrc, title = "Photo", onClose, onReview }) {
   const [slider, setSlider] = useState(50);
   const [compareEnhancement, setCompareEnhancement] = useState(false);
   const { before, after } = comparisonUrls(detail);
@@ -157,7 +173,7 @@ function PhotoCompareModal({ detail, imageSrc, title = "Photo", onClose }) {
             <span className="compare-divider" />
           </div>
         )}
-        {cropModes && <CropVariants key={detail.id} photo={detail} hidden={showComparison} />}
+        {cropModes && <CropVariants key={detail.id} photo={detail} hidden={showComparison} onReview={onReview} />}
         {!cropModes && !showComparison && <img className="single-photo-preview" src={displaySrc} alt="" />}
         {showComparison && (
           <label className="compare-control">
@@ -441,9 +457,9 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
                               {downloadUrl && (
                                 <a className="icon-button text-button" href={downloadUrl}
                                   download={`photo-${photo.id}${motifDownload ? "-image_only" : ""}.jpg`}
-                                  aria-label={motifDownload ? "Nur Bildmotiv herunterladen" : `Download extracted photo ${index + 1}`}>
+                                  aria-label={motifDownload ? `${cropModeLabels.image_only} herunterladen` : `Download extracted photo ${index + 1}`}>
                                   <Download size={14} />
-                                  {motifDownload ? "Nur Bildmotiv" : "Download"}
+                                  {motifDownload ? cropModeLabels.image_only : "Download"}
                                 </a>
                               )}
                             </div>
@@ -463,11 +479,43 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
   );
 }
 
-function AlbumList({ albums, selectedAlbumId, pages = [], photos = [], onOpen, onCreate, onOpenPhoto = () => {}, loading }) {
+function PhotoTile({ photo, onSelect, onOpen, onReview, selected, index }) {
+  const hasCrop = hasPhotoCrop(photo);
+  return (
+    <article className={`photo-tile${selected ? " selected" : ""}`}>
+      <button
+        type="button"
+        className="photo-tile-image"
+        aria-label={`Photo ${index + 1}`}
+        aria-pressed={selected}
+        onClick={onSelect || onOpen}
+        onDoubleClick={onSelect ? onOpen : undefined}
+        onKeyDown={onSelect ? (event) => {
+          if (event.key === "Enter" && selected) {
+            event.preventDefault();
+            onOpen();
+          }
+        } : undefined}
+      >
+        {hasCrop ? <img src={photo.image_url} alt="" /> : <span className="photo-tile-placeholder"><FileImage size={28} />Crop unavailable</span>}
+      </button>
+      <div className="photo-tile-meta">
+        {needsPhotoReview(photo) ? (
+          <button type="button" className="status status-yellow review-link" onClick={() => onReview(photo)}>
+            <Pencil size={13} /> Review needed
+          </button>
+        ) : <StatusBadge status={photo.status} />}
+        <span>{photo.segmentation_confidence != null ? `${Math.round(photo.segmentation_confidence * 100)}%` : "manual"}</span>
+      </div>
+    </article>
+  );
+}
+
+function AlbumList({ albums, selectedAlbumId, pages = [], photos = [], onOpen, onCreate, onOpenPhoto, onReview, loading }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const selectedAlbum = albums.find((album) => album.id === selectedAlbumId) || null;
-  const crops = photos.filter(hasPhotoCrop);
+  const crops = photos.filter((photo) => hasPhotoCrop(photo) || needsPhotoReview(photo));
 
   async function submit(event) {
     event.preventDefault();
@@ -529,20 +577,20 @@ function AlbumList({ albums, selectedAlbumId, pages = [], photos = [], onOpen, o
                   <div className="album-page-thumb" key={page.id}>
                     <img src={`/api/v1/pages/${page.id}/image`} alt="" />
                     <span>{page.original_filename}</span>
+                    {page.status === "review_needed" && (
+                      <button type="button" className="status status-yellow review-link" onClick={() => onReview({ page_id: page.id, album_id: page.album_id })}>
+                        <Pencil size={13} /> Review page
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
             )}
             {crops.length > 0 ? (
               <div className="album-photo-grid">
-                {crops.map((photo) => (
-                  <button type="button" className="photo-tile" key={photo.id} onClick={() => onOpenPhoto(photo)}>
-                    <img src={photo.image_url} alt="" />
-                    <div>
-                      <StatusBadge status={photo.status} />
-                      <span>{photo.segmentation_confidence ? `${Math.round(photo.segmentation_confidence * 100)}%` : "manual"}</span>
-                    </div>
-                  </button>
+                {crops.map((photo, index) => (
+                  <PhotoTile key={photo.id} photo={photo} index={index}
+                    onOpen={() => (hasPhotoCrop(photo) ? onOpenPhoto(photo) : onReview(photo))} onReview={onReview} />
                 ))}
               </div>
             ) : (
@@ -817,6 +865,72 @@ function defaultTrainingPolygon() {
   };
 }
 
+function drawMagnifier(canvas, loadedImage, focus) {
+  const context = canvas.getContext("2d");
+  const radius = Math.min(58, canvas.width / 4, canvas.height / 4);
+  const zoom = 3;
+  const edgeGap = 14;
+  // Polygon points are stored as proportions of the canvas. Convert them
+  // before placing the lens; canvas drawing APIs use pixels.
+  const point = {
+    x: focus.x * canvas.width,
+    y: focus.y * canvas.height,
+  };
+  const preferredY = point.y - radius - edgeGap;
+  const lensX = Math.min(Math.max(point.x, radius + 8), canvas.width - radius - 8);
+  const lensY = preferredY - radius >= 8
+    ? preferredY
+    : Math.min(point.y + radius + edgeGap, canvas.height - radius - 8);
+  const sourceRadiusX = (radius / zoom) * (loadedImage.naturalWidth / canvas.width);
+  const sourceRadiusY = (radius / zoom) * (loadedImage.naturalHeight / canvas.height);
+  const sourceX = point.x * (loadedImage.naturalWidth / canvas.width);
+  const sourceY = point.y * (loadedImage.naturalHeight / canvas.height);
+  const sourceWidth = sourceRadiusX * 2;
+  const sourceHeight = sourceRadiusY * 2;
+  // Keep the sampled area on the image at its borders. This avoids a
+  // transparent/blank lens when a corner is dragged right to an edge.
+  const sourceLeft = Math.min(Math.max(sourceX - sourceRadiusX, 0), Math.max(0, loadedImage.naturalWidth - sourceWidth));
+  const sourceTop = Math.min(Math.max(sourceY - sourceRadiusY, 0), Math.max(0, loadedImage.naturalHeight - sourceHeight));
+  const focusX = lensX - radius + ((sourceX - sourceLeft) / sourceWidth) * radius * 2;
+  const focusY = lensY - radius + ((sourceY - sourceTop) / sourceHeight) * radius * 2;
+
+  context.save();
+  context.beginPath();
+  context.arc(lensX, lensY, radius, 0, Math.PI * 2);
+  context.clip();
+  context.drawImage(
+    loadedImage,
+    sourceLeft,
+    sourceTop,
+    sourceWidth,
+    sourceHeight,
+    lensX - radius,
+    lensY - radius,
+    radius * 2,
+    radius * 2
+  );
+  context.strokeStyle = "rgba(15, 118, 110, 0.9)";
+  context.lineWidth = 1;
+  context.beginPath();
+  context.moveTo(lensX - radius, focusY);
+  context.lineTo(lensX + radius, focusY);
+  context.moveTo(focusX, lensY - radius);
+  context.lineTo(focusX, lensY + radius);
+  context.stroke();
+  context.restore();
+
+  context.strokeStyle = "#ffffff";
+  context.lineWidth = 5;
+  context.beginPath();
+  context.arc(lensX, lensY, radius + 2, 0, Math.PI * 2);
+  context.stroke();
+  context.strokeStyle = "#0f766e";
+  context.lineWidth = 3;
+  context.beginPath();
+  context.arc(lensX, lensY, radius + 2, 0, Math.PI * 2);
+  context.stroke();
+}
+
 function TrainingCanvas({ image, polygons, selectedPolygonId, onSelectPolygon, onChangePolygons }) {
   const canvasRef = useRef(null);
   const imageRef = useRef(null);
@@ -863,71 +977,7 @@ function TrainingCanvas({ image, polygons, selectedPolygonId, onSelectPolygon, o
       });
     });
 
-    const magnifier = magnifierRef.current;
-    if (magnifier) {
-      const radius = 58;
-      const zoom = 3;
-      const edgeGap = 14;
-      // Polygon points are stored as proportions of the canvas. Convert them
-      // before placing the lens; canvas drawing APIs use pixels.
-      const point = {
-        x: magnifier.point.x * canvas.width,
-        y: magnifier.point.y * canvas.height,
-      };
-      const preferredY = point.y - radius - edgeGap;
-      const lensX = Math.min(Math.max(point.x, radius + 8), canvas.width - radius - 8);
-      const lensY = preferredY - radius >= 8
-        ? preferredY
-        : Math.min(point.y + radius + edgeGap, canvas.height - radius - 8);
-      const sourceRadiusX = (radius / zoom) * (loadedImage.naturalWidth / canvas.width);
-      const sourceRadiusY = (radius / zoom) * (loadedImage.naturalHeight / canvas.height);
-      const sourceX = point.x * (loadedImage.naturalWidth / canvas.width);
-      const sourceY = point.y * (loadedImage.naturalHeight / canvas.height);
-      const sourceWidth = sourceRadiusX * 2;
-      const sourceHeight = sourceRadiusY * 2;
-      // Keep the sampled area on the image at its borders. This avoids a
-      // transparent/blank lens when a corner is dragged right to an edge.
-      const sourceLeft = Math.min(Math.max(sourceX - sourceRadiusX, 0), Math.max(0, loadedImage.naturalWidth - sourceWidth));
-      const sourceTop = Math.min(Math.max(sourceY - sourceRadiusY, 0), Math.max(0, loadedImage.naturalHeight - sourceHeight));
-      const focusX = lensX - radius + ((sourceX - sourceLeft) / sourceWidth) * radius * 2;
-      const focusY = lensY - radius + ((sourceY - sourceTop) / sourceHeight) * radius * 2;
-
-      context.save();
-      context.beginPath();
-      context.arc(lensX, lensY, radius, 0, Math.PI * 2);
-      context.clip();
-      context.drawImage(
-        loadedImage,
-        sourceLeft,
-        sourceTop,
-        sourceWidth,
-        sourceHeight,
-        lensX - radius,
-        lensY - radius,
-        radius * 2,
-        radius * 2
-      );
-      context.strokeStyle = "rgba(15, 118, 110, 0.9)";
-      context.lineWidth = 1;
-      context.beginPath();
-      context.moveTo(lensX - radius, focusY);
-      context.lineTo(lensX + radius, focusY);
-      context.moveTo(focusX, lensY - radius);
-      context.lineTo(focusX, lensY + radius);
-      context.stroke();
-      context.restore();
-
-      context.strokeStyle = "#ffffff";
-      context.lineWidth = 5;
-      context.beginPath();
-      context.arc(lensX, lensY, radius + 2, 0, Math.PI * 2);
-      context.stroke();
-      context.strokeStyle = "#0f766e";
-      context.lineWidth = 3;
-      context.beginPath();
-      context.arc(lensX, lensY, radius + 2, 0, Math.PI * 2);
-      context.stroke();
-    }
+    if (magnifierRef.current) drawMagnifier(canvas, loadedImage, magnifierRef.current.point);
   }, [image, polygons, selectedPolygonId]);
 
   useEffect(() => {
@@ -1273,7 +1323,7 @@ function TrainingAnnotationView() {
           </div>
         </div>
         <div className="annotation-help">
-          Mark each physical print with one polygon. Drag its corners to the print edges; a magnifier appears while dragging for precise placement. Then click Save. Suggestions are only a starting point and are not saved until you save them.
+          Upload album pages and mark each physical print with one polygon. Drag the corners to the paper edges, then click Save on every reviewed page.
         </div>
       </section>
       <section className="side-surface">
@@ -1301,6 +1351,7 @@ function TrainingAnnotationView() {
             {busy === "preparing" ? <Loader2 className="spin-icon" size={16} /> : <Check size={16} />}
             Prepare Dataset
           </button>
+          <p className="muted-text training-export-help">Prepare Dataset exports saved pages for model training from a terminal.</p>
           {message && <p className="run-message">{message}</p>}
         </div>
         <div className="training-image-list">
@@ -1345,16 +1396,25 @@ function TrainingAnnotationView() {
   );
 }
 
-function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto }) {
+function ReviewCanvas({ page, photos, onSaveBox, onAddPhoto, onRemovePhoto, onConfirmCrop, selectedPhotoId: activePhotoId, onSelectPhoto, initialMode }) {
   const canvasRef = useRef(null);
   const [pageImage, setPageImage] = useState(null);
   const [draftShapes, setDraftShapes] = useState({});
-  const [editMode, setEditMode] = useState("full_print");
+  const [editMode, setEditMode] = useState(initialMode || "full_print");
   const [saveState, setSaveState] = useState(null);
+  const [showMagnifier, setShowMagnifier] = useState(true);
+  const [adding, setAdding] = useState(false);
+  const [newPhoto, setNewPhoto] = useState(null);
+  const [drawBox, setDrawBox] = useState(null);
   const dragRef = useRef(null);
+  const boxStart = useRef(null);
+  const magnifierPoint = useRef(null);
   const editingImage = editMode === "image_only";
   const pageId = page?.id;
-  const selected = photos.find((photo) => photo.id === selectedPhotoId);
+  const imageReady = Boolean(pageImage?.image && pageImage.pageId === pageId);
+  const canvasPhotos = useMemo(() => newPhoto ? [...photos, newPhoto] : photos, [newPhoto, photos]);
+  const selectedPhotoId = newPhoto?.id || activePhotoId;
+  const selected = canvasPhotos.find((photo) => photo.id === selectedPhotoId);
   const selectedShape = selected && (draftShapes[selected.id] || draftShapeFromPhoto(selected));
   const motifReview = (selected?.crop_modes || getCropModes(selected))?.image_only;
   const imageSuggestion = cyclicQuad(sanitizePolygon(motifReview?.suggested_warp_quad));
@@ -1364,13 +1424,9 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
   const measurement = selectedShape && parsePrintSize(selectedShape.printSizeFields);
   const sizeError = editingImage ? "" : measurement?.error;
 
-  useEffect(() => {
-    setDraftShapes(Object.fromEntries(photos.map((photo) => [photo.id, draftShapeFromPhoto(photo)])));
-  }, [photos]);
-
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !pageImage || pageImage.pageId !== pageId) return;
+    if (!canvas || !imageReady) return;
     const { image } = pageImage;
     const context = canvas.getContext("2d");
     const maxWidth = canvas.parentElement?.clientWidth || 720;
@@ -1379,7 +1435,7 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
     canvas.height = Math.round(maxWidth * ratio);
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    photos.forEach((photo) => {
+    canvasPhotos.forEach((photo) => {
       const shape = draftShapes[photo.id] || draftShapeFromPhoto(photo);
       const visiblePoints = shape.visiblePolygon.map((point) => ({ x: point.x * canvas.width, y: point.y * canvas.height }));
       const outer = editingImage ? draftShapeFromPhoto(photo).warpQuad : shape.warpQuad;
@@ -1453,7 +1509,14 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
         }
       });
     });
-  }, [draftShapes, editingImage, pageId, pageImage, photos, selectedPhotoId, seamTraces]);
+    if (drawBox) {
+      context.strokeStyle = "#0f766e";
+      context.lineWidth = 3;
+      context.strokeRect(drawBox.x1 * canvas.width, drawBox.y1 * canvas.height,
+        (drawBox.x2 - drawBox.x1) * canvas.width, (drawBox.y2 - drawBox.y1) * canvas.height);
+    }
+    if (showMagnifier && magnifierPoint.current) drawMagnifier(canvas, image, magnifierPoint.current);
+  }, [canvasPhotos, draftShapes, drawBox, editingImage, imageReady, pageImage, selectedPhotoId, seamTraces, showMagnifier]);
 
   useEffect(() => {
     draw();
@@ -1465,8 +1528,9 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
     if (!pageId) return;
     const image = new Image();
     image.onload = () => setPageImage({ pageId, image });
+    image.onerror = () => setPageImage({ pageId, error: true });
     image.src = `/api/v1/pages/${pageId}/image`;
-    return () => { image.onload = null; };
+    return () => { image.onload = null; image.onerror = null; };
   }, [pageId]);
 
   function pointToBox(event) {
@@ -1475,9 +1539,15 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
   }
 
   function onPointerDown(event) {
-    if (saveState?.saving) return;
+    if (saveState?.saving || !imageReady) return;
     const point = pointToBox(event);
-    for (const photo of [...photos].reverse()) {
+    if (adding) {
+      boxStart.current = point;
+      canvasRef.current.setPointerCapture(event.pointerId);
+      return;
+    }
+    for (const photo of [...canvasPhotos].reverse()) {
+      if (newPhoto && photo.id !== newPhoto.id) continue;
       const saved = draftShapeFromPhoto(photo);
       const shape = draftShapes[photo.id] || saved;
       const corners = editingImage
@@ -1485,25 +1555,33 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
         : shape.warpQuad;
       const cornerIndex = corners.findIndex((corner) => Math.hypot(point.x - corner.x, point.y - corner.y) < 0.025);
       if (cornerIndex >= 0) {
-        onSelectPhoto(photo.id);
+        if (!newPhoto) onSelectPhoto(photo.id);
         dragRef.current = { photoId: photo.id, pointIndex: cornerIndex };
+        magnifierPoint.current = corners[cornerIndex];
         setSaveState(null);
         canvasRef.current.setPointerCapture(event.pointerId);
+        draw();
         return;
       }
       if (pointInPolygon(point, shape.visiblePolygon)) {
-        onSelectPhoto(photo.id);
+        if (!newPhoto) onSelectPhoto(photo.id);
         return;
       }
     }
   }
 
   function onPointerMove(event) {
-    if (!dragRef.current) return;
-    const point = pointToBox(event);
+    if (!dragRef.current && !boxStart.current) return;
+    const raw = pointToBox(event);
+    const point = { x: clampUnit(raw.x), y: clampUnit(raw.y) };
+    if (boxStart.current) {
+      setDrawBox(boundingBoxFromPolygon([boxStart.current, point]));
+      return;
+    }
     const { photoId, pointIndex } = dragRef.current;
+    magnifierPoint.current = point;
     setDraftShapes((current) => {
-      const photo = photos.find((candidate) => candidate.id === photoId);
+      const photo = canvasPhotos.find((candidate) => candidate.id === photoId);
       if (!photo) return current;
       const saved = draftShapeFromPhoto(photo);
       const currentShape = current[photoId] || saved;
@@ -1522,10 +1600,23 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
   }
 
   function onPointerUp(event) {
-    if (dragRef.current && canvasRef.current.hasPointerCapture(event.pointerId)) {
+    const canvas = canvasRef.current;
+    if (boxStart.current && event.type !== "pointercancel") {
+      const raw = pointToBox(event);
+      const box = boundingBoxFromPolygon([boxStart.current, { x: clampUnit(raw.x), y: clampUnit(raw.y) }]);
+      if ((box.x2 - box.x1) * canvas.clientWidth >= 12 && (box.y2 - box.y1) * canvas.clientHeight >= 12) {
+        setNewPhoto({ id: crypto.randomUUID(), bounding_box: box });
+        setAdding(false);
+      }
+    }
+    if (canvas.hasPointerCapture(event.pointerId)) {
       canvasRef.current.releasePointerCapture(event.pointerId);
     }
+    boxStart.current = null;
+    setDrawBox(null);
     dragRef.current = null;
+    magnifierPoint.current = null;
+    draw();
   }
 
   async function saveSelected() {
@@ -1542,9 +1633,39 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
     }
     setSaveState({ photoId: selected.id, mode: editMode, saving: true });
     try {
-      const result = await onSaveBox(selected.id, box, mask);
+      const result = await (newPhoto ? onAddPhoto(pageId, selected.id, box, mask) : onSaveBox(selected.id, box, mask));
       const url = result.urls?.[editMode] || (!getCropModes(result) && !editingImage ? result.urls?.original : null);
+      setDraftShapes((current) => {
+        const next = { ...current };
+        delete next[selected.id];
+        return next;
+      });
+      if (newPhoto) {
+        setNewPhoto(null);
+        onSelectPhoto(result.id);
+      }
       setSaveState({ photoId: selected.id, mode: editMode, url });
+    } catch (error) {
+      setSaveState({ photoId: selected.id, mode: editMode, error: error.message });
+    }
+  }
+
+  async function removeSelected() {
+    if (!selected || !window.confirm("Remove this detection from the album? The original album page stays available.")) return;
+    setSaveState({ photoId: selected.id, mode: editMode, saving: true });
+    try {
+      await onRemovePhoto(selected.id);
+      setSaveState(null);
+    } catch (error) {
+      setSaveState({ photoId: selected.id, mode: editMode, error: error.message });
+    }
+  }
+
+  async function confirmSelected() {
+    setSaveState({ photoId: selected.id, mode: editMode, saving: true });
+    try {
+      await onConfirmCrop(selected.id);
+      setSaveState({ photoId: selected.id, mode: editMode, approved: true });
     } catch (error) {
       setSaveState({ photoId: selected.id, mode: editMode, error: error.message });
     }
@@ -1553,19 +1674,50 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
   if (!page) return <EmptyState label="Select a page to review." />;
 
   const currentSave = saveState?.photoId === selectedPhotoId && saveState?.mode === editMode ? saveState : null;
+  const editingNew = adding || Boolean(newPhoto);
+  const canConfirm = !editingNew && !editingImage && selected?.status === "review_needed"
+    && !selected.is_duplicate_of && hasPhotoCrop(selected) && (!getCropModes(selected) || selected.crop_download_urls?.full_print);
   return (
     <div className="canvas-wrap">
+      <div className="review-tools">
+        <button className="icon-button text-button compact" type="button" aria-pressed={showMagnifier} onClick={() => setShowMagnifier((value) => !value)}>
+          <ZoomIn size={16} /> Magnifier
+        </button>
+        {editingNew ? (
+          <button className="icon-button text-button compact" type="button" disabled={saveState?.saving} onClick={() => { setAdding(false); setNewPhoto(null); setSaveState(null); }}>
+            <X size={16} /> Cancel add
+          </button>
+        ) : (
+          <button className="icon-button text-button compact" type="button" disabled={!imageReady || !pageAnalysisFinished(page.status) || saveState?.saving}
+            onClick={() => { setEditMode("full_print"); setSaveState(null); setAdding(true); }}>
+            <Plus size={16} /> Add photo
+          </button>
+        )}
+        <button className="icon-button text-button compact review-remove" type="button" disabled={!selected || editingNew || saveState?.saving || !pageAnalysisFinished(page.status)} onClick={removeSelected}>
+          <Trash2 size={16} /> Remove detection
+        </button>
+        {photos.length > 1 && !editingNew && (
+          <select aria-label="Select detection" value={selectedPhotoId || ""} disabled={saveState?.saving} onChange={(event) => onSelectPhoto(event.target.value)}>
+            {photos.map((photo, index) => <option key={photo.id} value={photo.id}>Photo {index + 1}</option>)}
+          </select>
+        )}
+      </div>
       <div className="variant-tabs crop-mode-tabs" role="group" aria-label="Zu bearbeitenden Ausschnitt wählen">
         {Object.entries(cropModeLabels).map(([mode, label]) => (
-          <button key={mode} type="button" aria-pressed={editMode === mode} onClick={() => setEditMode(mode)} disabled={saveState?.saving}>
+          <button key={mode} type="button" aria-pressed={editMode === mode} onClick={() => setEditMode(mode)} disabled={saveState?.saving || editingNew}>
             {label}
           </button>
         ))}
       </div>
+      <p className="crop-editor-hint">
+        {adding ? "Drag a rectangle around the missing photo."
+          : newPhoto ? "Adjust the four corners, then save the new photo."
+          : cropModeDescriptions[editMode]}
+      </p>
       {editingImage && selected && (
         <p className="crop-editor-hint">
           {seamTraces?.length
-            ? "Gestrichelt sind die gemessenen Abschnitte der Motivkante. Die vier blauen Punkte definieren einen geraden Zuschnitt."
+            ? "Die gestrichelten Linien zeigen den geschätzten Verlauf der Motivkante. Die vier blauen Punkte definieren den geraden Zuschnitt."
             : "Setze die vier blauen Eckpunkte an die Grenze des Bildmotivs."}
         </p>
       )}
@@ -1579,13 +1731,15 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
       )}
       <canvas
         ref={canvasRef}
+        className={adding ? "drawing" : ""}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         aria-label="Segmented album page"
       />
-      {!editingImage && selectedShape && (
+      {pageImage?.error && <p role="alert">The album page image could not be loaded.</p>}
+      {!editingImage && !adding && selectedShape && (
         <PrintSizeFields
           value={selectedShape.printSizeFields}
           onChange={(fields) => {
@@ -1596,27 +1750,34 @@ function ReviewCanvas({ page, photos, onSaveBox, selectedPhotoId, onSelectPhoto 
           error={sizeError}
         />
       )}
-      <button className="primary-button compact" type="button" disabled={!selected || saveState?.saving || Boolean(sizeError) || needsMotifSelection} onClick={saveSelected}>
+      <button className="primary-button compact" type="button" disabled={!selected || adding || saveState?.saving || Boolean(sizeError) || needsMotifSelection} onClick={saveSelected}>
         <Save size={16} />
-        {currentSave?.saving ? "Ausschnitt wird berechnet …" : "Ecken speichern"}
+        {currentSave?.saving ? "Wird gespeichert …" : newPhoto ? "Save new photo" : "Ecken speichern"}
       </button>
+      {canConfirm && (
+        <button className="icon-button text-button compact confirm-crop" type="button" disabled={saveState?.saving || Boolean(draftShapes[selected.id])}
+          onClick={confirmSelected}>
+          <Check size={16} /> Confirm crop
+        </button>
+      )}
+      {currentSave?.approved && <p role="status">Crop confirmed.</p>}
       {currentSave?.error && <p role="alert">{currentSave.error}</p>}
       {currentSave?.url && <img className="review-crop-preview" src={currentSave.url} alt={cropModeLabels[editMode]} />}
       {editingImage && motifPreview && !currentSave?.url && (
         <img className="review-crop-preview" src={motifPreview} alt="Konturgetreue Motivvorschau zur Prüfung" />
       )}
-      {currentSave && !currentSave.saving && !currentSave.error && !currentSave.url && (
+      {currentSave && !currentSave.saving && !currentSave.error && !currentSave.url && !currentSave.approved && (
         <p role="status">Der gespeicherte Ausschnitt muss geprüft werden.</p>
       )}
     </div>
   );
 }
 
-function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSelectedPageId, refresh }) {
+function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSelectedPageId, refresh, target }) {
   const [reviewType, setReviewType] = useState("segmentation");
   const [reviewItems, setReviewItems] = useState([]);
   const [ocrRows, setOcrRows] = useState([]);
-  const [selectedPhotoId, setSelectedPhotoId] = useState(null);
+  const [selectedPhotoId, setSelectedPhotoId] = useState(target?.photoId || null);
 
   const selectedPage = pages.find((page) => page.id === selectedPageId) || pages[0] || null;
   const pagePhotos = useMemo(() => {
@@ -1631,6 +1792,7 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
       .filter((photo) => photo.page_id === selectedPage?.id)
       .map((photo) => ({ ...photo, ...(enriched.get(photo.id) || {}) }));
   }, [photos, reviewItems, selectedPage]);
+  const activePhoto = pagePhotos.find((photo) => photo.id === selectedPhotoId) || pagePhotos[0];
 
   useEffect(() => {
     if (selectedPage && selectedPage.id !== selectedPageId) setSelectedPageId(selectedPage.id);
@@ -1638,7 +1800,10 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
 
   useEffect(() => {
     if (!albumId) return;
-    getReviewQueue(albumId, reviewType).then(setReviewItems).catch(() => setReviewItems([]));
+    let cancelled = false;
+    getReviewQueue(albumId, reviewType).then((items) => { if (!cancelled) setReviewItems(items); })
+      .catch(() => { if (!cancelled) setReviewItems([]); });
+    return () => { cancelled = true; };
   }, [albumId, albumStatus, reviewType]);
 
   useEffect(() => {
@@ -1661,9 +1826,26 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
     return detail;
   }
 
+  async function addPhoto(pageId, photoId, box, segmentationMask) {
+    await addPhotoDetection(pageId, photoId, box, segmentationMask);
+    const [detail] = await Promise.all([getPhoto(photoId), refreshCorrections()]);
+    return detail;
+  }
+
+  async function removePhoto(photoId) {
+    await removePhotoDetection(photoId);
+    await refreshCorrections();
+    setSelectedPhotoId(null);
+  }
+
+  async function confirmCrop(photoId) {
+    await submitReviewEvent({ task_type: "geometry", task_id: photoId, answer: "correct", idempotency_key: crypto.randomUUID() });
+    await refreshCorrections();
+  }
+
   async function reprocessSelected() {
-    if (!selectedPhotoId) return;
-    await reprocessPhoto(selectedPhotoId);
+    if (!activePhoto) return;
+    await reprocessPhoto(activePhoto.id);
     await refreshCorrections();
   }
 
@@ -1684,18 +1866,31 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
             ))}
           </div>
         </div>
+        {selectedPage && (
+          <label className="review-page-picker">
+            Album page
+            <select value={selectedPage.id} onChange={(event) => { setSelectedPageId(event.target.value); setSelectedPhotoId(null); }}>
+              {pages.map((page, index) => <option key={page.id} value={page.id}>{index + 1}. {page.original_filename}</option>)}
+            </select>
+          </label>
+        )}
         <ReviewCanvas
+          key={selectedPage?.id}
           page={selectedPage}
           photos={pagePhotos}
-          selectedPhotoId={selectedPhotoId}
+          selectedPhotoId={activePhoto?.id}
+          initialMode={target?.photoId === activePhoto?.id && target?.mode ? target.mode : activePhoto && photoReviewMode(activePhoto)}
           onSelectPhoto={setSelectedPhotoId}
           onSaveBox={saveBox}
+          onAddPhoto={addPhoto}
+          onRemovePhoto={removePhoto}
+          onConfirmCrop={confirmCrop}
         />
       </section>
       <section className="side-surface">
         <div className="section-title">
           <h2>OCR Text</h2>
-          <button className="icon-button" type="button" disabled={!selectedPhotoId} onClick={reprocessSelected} title="Reprocess selected photo">
+          <button className="icon-button" type="button" disabled={!activePhoto} onClick={reprocessSelected} title="Reprocess selected photo">
             <RefreshCw size={16} />
           </button>
         </div>
@@ -1733,13 +1928,13 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
             <button
               type="button"
               key={item.id}
-              className="queue-row"
+              className="review-queue-row"
               onClick={() => {
                 if (item.page_id) setSelectedPageId(item.page_id);
                 if (item.payload?.photo_id) setSelectedPhotoId(item.payload.photo_id);
               }}
             >
-              <span>{item.item_type}</span>
+              <span>{pages.find((page) => page.id === item.page_id)?.original_filename || item.item_type}</span>
               <StatusBadge status={item.status} />
             </button>
           ))}
@@ -1749,57 +1944,124 @@ function ReviewView({ albumId, albumStatus, pages, photos, selectedPageId, setSe
   );
 }
 
-function GalleryView({ photos, processing, onOpenPhoto = () => {} }) {
+function GalleryExif({ photoId, onReview }) {
   const [detail, setDetail] = useState(null);
-  const [selectedVariant, setSelectedVariant] = useState("original");
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState([]);
-  const crops = photos.filter(hasPhotoCrop);
-
-  const variantEntries = availableVariantEntries(detail);
-  const selectedVariantUrl = detail?.urls?.[selectedVariant] || detail?.urls?.original;
-  const selectedVariantRecord = detail?.enhancement_applied?.variants?.[selectedVariant];
+  const [variant, setVariant] = useState(null);
+  const [reading, setReading] = useState(null);
+  const [error, setError] = useState("");
+  const entries = availableVariantEntries(detail);
 
   useEffect(() => {
-    if (!detail) return;
-    const entries = availableVariantEntries(detail);
-    const preferred = entries.find(([name]) => name === "full_print")
-      || entries.find(([name]) => name === detail?.enhancement_applied?.selected_variant)
-      || entries.find(([name]) => name === "original") || entries[0];
-    if (preferred) setSelectedVariant(preferred[0]);
-  }, [detail?.id]);
+    let cancelled = false;
+    getPhoto(photoId).then((photo) => {
+      if (cancelled) return;
+      setDetail(photo);
+      const available = availableVariantEntries(photo);
+      setVariant(hasPhotoCrop(photo) ? "" : available[0]?.[0] ?? null);
+    }).catch((failure) => { if (!cancelled) setError(failure.message); });
+    return () => { cancelled = true; };
+  }, [photoId]);
+
+  useEffect(() => {
+    if (variant === null) return;
+    let cancelled = false;
+    getPhotoExif(photoId, variant).then((data) => {
+      if (!cancelled) setReading({ variant, data });
+    }).catch((failure) => {
+      if (!cancelled) setReading({ variant, error: failure.message });
+    });
+    return () => { cancelled = true; };
+  }, [photoId, variant]);
+
+  if (error) return <p role="alert">{error}</p>;
+  if (!detail) return <p className="muted-text" role="status">Loading photo details…</p>;
+
+  const exif = reading?.variant === variant ? reading : null;
+  const tags = exif?.data?.tags || {};
+  return (
+    <div className="gallery-exif">
+      {needsPhotoReview(detail) && (
+        <button type="button" className="status status-yellow review-link" onClick={() => onReview(detail)}>
+          <Pencil size={13} /> Review needed
+        </button>
+      )}
+      {entries.length > 0 && (
+        <label className="gallery-variant-picker">
+          Image version
+          <select value={variant ?? ""} onChange={(event) => { setReading(null); setVariant(event.target.value); }}>
+            {hasPhotoCrop(detail) && <option value="">Displayed image</option>}
+            {entries.map(([name]) => <option key={name} value={name}>{variantLabel(name)}</option>)}
+          </select>
+        </label>
+      )}
+      {variant === null && <EmptyState label="No image available for EXIF." />}
+      {variant !== null && !exif && <p className="muted-text" role="status">Reading EXIF…</p>}
+      {exif?.error && <p role="alert">{exif.error}</p>}
+      {exif?.data && (
+        <>
+          <dl className="exif-fields">
+            <dt>Dimensions</dt><dd>{exif.data.width} × {exif.data.height} px</dd>
+            {tags.date_time_original && <><dt>Date taken</dt><dd>{tags.date_time_original}</dd></>}
+            {tags.date_time && tags.date_time !== tags.date_time_original && <><dt>Image date</dt><dd>{tags.date_time}</dd></>}
+            {tags.orientation && <><dt>Orientation</dt><dd>{tags.orientation}</dd></>}
+            {tags.description && <><dt>Image description</dt><dd>{tags.description}</dd></>}
+          </dl>
+          {Object.keys(tags).length === 0 && <p className="muted-text">This image has no displayable EXIF tags.</p>}
+        </>
+      )}
+      {detail.ocr_results?.length > 0 && (
+        <div className="gallery-ocr">
+          <h3>Recognized text</h3>
+          {detail.ocr_results.map((ocr) => <SafeText key={ocr.id} text={ocr.text_content} className="caption-line" />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GalleryView({ photos, processing, onOpenPhoto, onReview }) {
+  const [selectedPhotoId, setSelectedPhotoId] = useState(null);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [searchError, setSearchError] = useState("");
+  const crops = photos.filter((photo) => hasPhotoCrop(photo) || needsPhotoReview(photo));
 
   async function runSearch(event) {
     event.preventDefault();
+    setSearchError("");
     if (!query.trim()) {
       setResults([]);
       return;
     }
-    setResults(await search(query.trim()));
-  }
-
-  async function openGalleryPhoto(photoId) {
-    const nextDetail = await getPhoto(photoId);
-    setDetail(nextDetail);
-    onOpenPhoto(nextDetail);
+    try {
+      setResults(await search(query.trim()));
+    } catch (error) {
+      setSearchError(error.message);
+    }
   }
 
   return (
-    <div className="content-grid">
+    <div className="content-grid gallery-layout">
       <section className="work-surface">
         <div className="section-title">
           <h2>Photo Gallery</h2>
           <form className="search-form" onSubmit={runSearch}>
-            <input value={query} onChange={(event) => setQuery(event.target.value)} />
+            <input aria-label="Search recognized text" value={query} onChange={(event) => setQuery(event.target.value)} />
             <button className="icon-button" type="submit" title="Search">
               <Search size={16} />
             </button>
           </form>
         </div>
+        {searchError && <p role="alert">{searchError}</p>}
         {results.length > 0 && (
           <div className="search-results">
             {results.map((result) => (
-              <button type="button" key={`${result.page_id}-${result.text_content}`} onClick={() => result.photo_id && openGalleryPhoto(result.photo_id)}>
+              <button type="button" key={JSON.stringify([result.page_id, result.photo_id, result.text_content])}
+                disabled={!result.photo_id}
+                aria-pressed={Boolean(result.photo_id && selectedPhotoId === result.photo_id)}
+                onClick={() => setSelectedPhotoId(result.photo_id)}
+                onDoubleClick={() => onOpenPhoto(result.photo_id)}
+              >
                 <SafeText text={result.highlight} />
               </button>
             ))}
@@ -1807,74 +2069,24 @@ function GalleryView({ photos, processing, onOpenPhoto = () => {} }) {
         )}
         {!crops.length && <EmptyState label={processing ? "Extracting photos…" : "No extracted photos in this album yet."} />}
         <div className="gallery-grid">
-          {crops.map((photo) => (
-            <button type="button" className="photo-tile" key={photo.id} onClick={() => openGalleryPhoto(photo.id)}>
-              <img src={photo.image_url} alt="" />
-              <div>
-                <StatusBadge status={photo.status} />
-                <span>{photo.segmentation_confidence ? `${Math.round(photo.segmentation_confidence * 100)}%` : "manual"}</span>
-              </div>
-            </button>
+          {crops.map((photo, index) => (
+            <PhotoTile key={photo.id} photo={photo} index={index} selected={selectedPhotoId === photo.id}
+              onSelect={() => setSelectedPhotoId(photo.id)}
+              onOpen={() => { if (hasPhotoCrop(photo)) onOpenPhoto(photo); }}
+              onReview={onReview}
+            />
           ))}
         </div>
       </section>
-      <section className="side-surface">
+      <aside className="side-surface gallery-exif-panel" aria-labelledby="gallery-exif-heading">
         <div className="section-title">
-          <h2>EXIF</h2>
+          <h2 id="gallery-exif-heading">EXIF</h2>
           <Aperture size={18} />
         </div>
-        {detail ? (
-          <div className="detail-list">
-            {variantEntries.length > 0 && (
-              <div className="variant-tabs">
-                {variantEntries.map(([name]) => (
-                  <button
-                    type="button"
-                    key={name}
-                    className={selectedVariant === name ? "active" : ""}
-                    onClick={() => setSelectedVariant(name)}
-                  >
-                    {variantLabel(name)}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="variant-preview">
-              {detail.urls?.original && selectedVariant !== "original" && (
-                <button className="variant-preview-button" type="button" onClick={() => onOpenPhoto(detail)}>
-                  <img className="detail-image" src={detail.urls.original} alt="" />
-                </button>
-              )}
-              {selectedVariantUrl && (
-                <button className="variant-preview-button" type="button" onClick={() => onOpenPhoto(detail)}>
-                  <img className="detail-image" src={selectedVariantUrl} alt="" />
-                </button>
-              )}
-            </div>
-            <span>ID {detail.id}</span>
-            <span>pHash {detail.phash || "pending"}</span>
-            <span>Duplicate {detail.is_duplicate_of || "no"}</span>
-            <span>Aspect {detail.aspect_ratio?.toFixed(2) || "unknown"}</span>
-            {selectedVariantRecord?.metrics && (
-              <div className="variant-metrics">
-                <span>Blur {Math.round(selectedVariantRecord.metrics.blur_score || 0)}</span>
-                {typeof selectedVariantRecord.metrics.source_similarity === "number" && (
-                  <span>Similarity {Math.round(selectedVariantRecord.metrics.source_similarity * 100)}%</span>
-                )}
-                {selectedVariantRecord.warnings?.map((warning) => (
-                  <StatusBadge key={warning} status={warning} />
-                ))}
-              </div>
-            )}
-            <pre>{JSON.stringify(detail.enhancement_applied, null, 2)}</pre>
-            {detail.ocr_results?.map((ocr) => (
-              <SafeText key={ocr.id} text={ocr.text_content} className="caption-line" />
-            ))}
-          </div>
-        ) : (
-          <EmptyState label="Select a photo." />
-        )}
-      </section>
+        {selectedPhotoId ? (
+          <GalleryExif key={selectedPhotoId} photoId={selectedPhotoId} onReview={onReview} />
+        ) : <EmptyState label="Select a photo to see its EXIF. Double-click to open the photo." />}
+      </aside>
     </div>
   );
 }
@@ -2003,6 +2215,7 @@ export default function App() {
   const [analyzing, setAnalyzing] = useState(false);
   const [notice, setNotice] = useState("");
   const [photoViewerDetail, setPhotoViewerDetail] = useState(null);
+  const [reviewTarget, setReviewTarget] = useState(null);
   const selectedAlbumRef = useRef(null);
 
   const selectedAlbum = albums.find((album) => album.id === selectedAlbumId) || null;
@@ -2102,6 +2315,14 @@ export default function App() {
     }
   }
 
+  function openReview(photo, mode = photoReviewMode(photo)) {
+    if (photo.album_id) selectAlbum(photo.album_id);
+    setSelectedPageId(photo.page_id);
+    setReviewTarget({ photoId: photo.id, mode });
+    setPhotoViewerDetail(null);
+    setActiveTab("review");
+  }
+
   return (
     <main>
       <header className="app-header">
@@ -2118,6 +2339,7 @@ export default function App() {
                 key={tab.id}
                 className={activeTab === tab.id ? "active" : ""}
                 onClick={() => {
+                  if (tab.id === "review" && activeTab !== "review") setReviewTarget(null);
                   setActiveTab(tab.id);
                   if (tab.id === "training") setNotice("");
                 }}
@@ -2152,6 +2374,7 @@ export default function App() {
           photos={photos}
           onOpen={(albumId) => selectAlbum(albumId, "albums")}
           onOpenPhoto={openPhoto}
+          onReview={openReview}
           onCreate={handleCreateAlbum}
         />
       )}
@@ -2169,6 +2392,7 @@ export default function App() {
       )}
       {activeTab === "review" && (
         <ReviewView
+          key={selectedAlbumId}
           albumId={selectedAlbumId}
           albumStatus={selectedAlbum?.status}
           pages={pages}
@@ -2176,13 +2400,18 @@ export default function App() {
           selectedPageId={selectedPageId}
           setSelectedPageId={setSelectedPageId}
           refresh={refreshAlbumData}
+          target={reviewTarget}
         />
       )}
       {activeTab === "training" && <TrainingAnnotationView />}
-      {activeTab === "gallery" && <GalleryView photos={photos} processing={selectedAlbum?.status === "processing"} onOpenPhoto={openPhoto} />}
+      {activeTab === "gallery" && (
+        <GalleryView key={selectedAlbumId} photos={photos} processing={selectedAlbum?.status === "processing"}
+          onOpenPhoto={openPhoto} onReview={openReview} />
+      )}
       {activeTab === "capture" && <CaptureView albumId={selectedAlbumId} refresh={refreshAlbumData} />}
       {photoViewerDetail && (
-        <PhotoCompareModal detail={photoViewerDetail} title={`Photo ${String(photoViewerDetail.id).slice(0, 8)}`} onClose={() => setPhotoViewerDetail(null)} />
+        <PhotoCompareModal detail={photoViewerDetail} title={`Photo ${String(photoViewerDetail.id).slice(0, 8)}`}
+          onClose={() => setPhotoViewerDetail(null)} onReview={openReview} />
       )}
     </main>
   );

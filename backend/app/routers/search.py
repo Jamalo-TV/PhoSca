@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
 from app.core.auth import Principal, get_principal
-from app.models import OCRResult, Page
+from app.models import ExtractedPhoto, OCRResult, Page
 from app.schemas import SearchResult
 
 router = APIRouter(prefix="/api/v1/search", tags=["search"])
@@ -28,7 +28,9 @@ async def search_ocr(
     principal: Principal | None = Depends(get_principal),
 ) -> list[SearchResult]:
     dialect = session.get_bind().dialect.name
-    query = select(OCRResult)
+    query = select(OCRResult).outerjoin(ExtractedPhoto, OCRResult.photo_id == ExtractedPhoto.id).where(
+        ExtractedPhoto.active_detection()
+    )
     if dialect == "postgresql":
         vector = func.to_tsvector("english", OCRResult.text_content)
         ts_query = func.plainto_tsquery("english", q)

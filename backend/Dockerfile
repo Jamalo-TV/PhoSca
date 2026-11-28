@@ -18,5 +18,6 @@ RUN pip install --upgrade pip && pip install -r /app/requirements.txt
 COPY backend/app /app/app
 COPY alembic.ini /app/alembic.ini
 COPY alembic /app/alembic
+COPY scripts/prepare_yolo_dataset.py scripts/validate_yolo_dataset.py /app/scripts/
 
 USER app

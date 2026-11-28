@@ -72,6 +72,64 @@ async def _seed_review_data(image=None):
         return album.id, page.id, photo.id
 
 
+async def test_remove_detection_and_add_missing_photo(client, monkeypatch) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setenv("ENABLE_PRECISE_PHOTO_CROPS", "false")
+    get_settings.cache_clear()
+    image = np.full((120, 160, 3), 240, dtype=np.uint8)
+    image[25:96, 22:127] = (76, 131, 168)
+    album_id, page_id, false_photo_id = await _seed_review_data(image)
+    album = f"/api/v1/albums/{album_id}"
+    photo = f"/api/v1/photos/{false_photo_id}"
+
+    assert (await client.delete(photo)).status_code == 204
+    assert (await client.delete(photo)).status_code == 204
+    assert (await client.get(f"{album}/photos")).json() == []
+    assert (await client.get(album)).json()["review_needed_count"] == 0
+    queue = await client.get(f"/api/v1/review/queue?type=geometry&album_id={album_id}")
+    assert queue.json() == []
+    assert (await client.get(f"/api/v1/pages/{page_id}/image")).status_code == 200
+
+    missing_id = uuid4()
+    create_url = f"/api/v1/pages/{page_id}/photos/{missing_id}"
+    edit = {"bounding_box": {"x1": 0.13, "y1": 0.20, "x2": 0.80, "y2": 0.81}}
+    result = await client.put(create_url, json=edit)
+    assert result.status_code == 200, result.text
+    assert result.json()["segmentation_confidence"] is None
+    assert (await client.put(create_url, json=edit)).status_code == 200
+    assert [row["id"] for row in (await client.get(f"{album}/photos")).json()] == [str(missing_id)]
+    confirmed = await client.post("/api/v1/review/events", json={
+        "task_type": "geometry", "task_id": str(missing_id), "answer": "correct", "idempotency_key": str(uuid4()),
+    })
+    assert confirmed.status_code == 201, confirmed.text
+    assert (await client.get(album)).json()["review_needed_count"] == 0
+
+
+async def test_photo_exif_reads_selected_image(client) -> None:
+    import piexif
+
+    _, _, photo_id = await _seed_review_data()
+    url = f"/api/v1/photos/{photo_id}"
+    photo = (await client.get(url)).json()
+    original = photo["original_storage_path"]
+    exif = {
+        "0th": {
+            piexif.ImageIFD.ImageDescription: "Café".encode(),
+            piexif.ImageIFD.Model: b"Private device",
+        },
+        "Exif": {piexif.ExifIFD.DateTimeOriginal: b"1991:08:03 14:05:00"},
+    }
+    piexif.insert(piexif.dump(exif), original)
+    response = await client.get(f"{url}/exif?variant=original")
+    assert response.status_code == 200
+    assert response.json() == {
+        "width": 160, "height": 120,
+        "tags": {"description": "Café", "date_time_original": "1991:08:03 14:05:00"},
+    }
+    assert (await client.get(f"{url}/exif?variant=enhanced")).json()["tags"] == {}
+
+
 async def test_legacy_photo_serves_trim_and_keeps_untrimmed_variant(client, monkeypatch) -> None:
     from app.config import get_settings
 

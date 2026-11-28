@@ -45,6 +45,7 @@ services:
     volumes:
       - app-storage:/app/storage
       - ./models:/app/models:ro
+      - ./data/segmentation_training:/app/data/segmentation_training
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=256m

@@ -54,6 +54,11 @@ export async function getPhoto(photoId) {
   return parseResponse(await fetch(`/api/v1/photos/${photoId}`));
 }
 
+export async function getPhotoExif(photoId, variant) {
+  const query = variant ? `?${new URLSearchParams({ variant })}` : "";
+  return parseResponse(await fetch(`/api/v1/photos/${photoId}/exif${query}`));
+}
+
 export async function getPresets() {
   return parseResponse(await fetch("/api/v1/presets"));
 }
@@ -93,6 +98,18 @@ export async function patchBoundingBox(photoId, boundingBox, segmentationMask = 
       body: JSON.stringify(body),
     })
   );
+}
+
+export async function addPhotoDetection(pageId, photoId, boundingBox, segmentationMask) {
+  return parseResponse(await fetch(`/api/v1/pages/${pageId}/photos/${photoId}`, {
+    method: "PUT",
+    headers: jsonHeaders,
+    body: JSON.stringify({ bounding_box: boundingBox, segmentation_mask: segmentationMask }),
+  }));
+}
+
+export async function removePhotoDetection(photoId) {
+  return parseResponse(await fetch(`/api/v1/photos/${photoId}`, { method: "DELETE" }));
 }
 
 export async function patchOcr(ocrId, payload) {
