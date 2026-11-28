@@ -55,6 +55,7 @@ from app.pipeline.geometry import normalized_vertices_to_pixels
 from app.pipeline.image_ops import calculate_blur_score, load_image, save_jpeg, save_png, sha256_file
 from app.pipeline.ocr import classify_ocr_blocks, run_paddle_ocr, run_sidecar_ocr
 from app.pipeline.page_plane import MeasuredPrintReference, PrintPagePlane
+from app.pipeline.edge_ownership import PageSubstrateModel, estimate_page_substrate
 from app.pipeline.perspective import apply_refined_visibility, correct_photo_crop, page_plane_from_prints
 from app.pipeline.presets import get_enhancement_config
 from app.pipeline.protected_regions import detect_protected_regions
@@ -349,6 +350,7 @@ async def perspective_correction_task_logic(
     page_image: np.ndarray | None = None,
     page_camera: CameraCalibration | None = None,
     page_plane: PrintPagePlane | None = None,
+    page_substrate: PageSubstrateModel | None = None,
 ) -> dict:
     photo = await session.scalar(
         select(ExtractedPhoto)
@@ -444,6 +446,7 @@ async def perspective_correction_task_logic(
             page_plane=page_plane,
             measured_page_references=measured_references,
             neighbor_masks=neighbor_masks,
+            page_substrate=page_substrate,
         )
         corrected = crop_result.image
         correction_metadata = crop_result.metadata
@@ -677,7 +680,10 @@ async def ocr_task_logic(session: AsyncSession, page_id: UUID, settings: Setting
             sidecar_metadata = {"ocr_engine": "sidecar", "available": False, "error": str(exc)}
         ocr_metadata = {"primary": ocr_metadata, "fallback": sidecar_metadata}
 
-    photos = [{"id": str(photo.id), "bounding_box": photo.bounding_box} for photo in page.photos]
+    detections = await session.scalars(select(ExtractedPhoto).where(
+        ExtractedPhoto.page_id == page.id, ExtractedPhoto.active_detection(),
+    ))
+    photos = [{"id": str(photo.id), "bounding_box": photo.bounding_box} for photo in detections]
     classified_blocks = classify_ocr_blocks(blocks, photos)
     await session.execute(delete(OCRResult).where(OCRResult.page_id == page.id, OCRResult.is_verified.is_(False)))
     for block in classified_blocks:
@@ -977,6 +983,7 @@ async def deduplication_task_logic(session: AsyncSession, photo_id: UUID, settin
         .where(
             ExtractedPhoto.id != photo.id,
             ExtractedPhoto.phash.is_not(None),
+            ExtractedPhoto.active_detection(),
             Album.tenant_id == tenant_id,
         )
     )
@@ -1091,6 +1098,26 @@ async def _update_album_progress(session: AsyncSession, album_id: UUID) -> None:
         album.status = AlbumStatus.failed if counts.get(PageStatus.failed) else AlbumStatus.completed
 
 
+async def refresh_page_review_status(session: AsyncSession, page_id: UUID, settings: Settings) -> None:
+    page = await session.get(Page, page_id, with_for_update=True)
+    if page is None or page.status not in {PageStatus.completed, PageStatus.review_needed}:
+        return
+    await session.flush()
+    photo_states = (await session.scalars(
+        select(ExtractedPhoto.status).where(ExtractedPhoto.page_id == page_id, ExtractedPhoto.active_detection())
+    )).all()
+    if page.error_message == "No photos detected; manual review required." and photo_states:
+        page.error_message = None
+    needs_review = bool(page.error_message) or (page.blur_score is not None and page.blur_score < settings.blur_threshold)
+    if PhotoStatus.failed in photo_states:
+        page.status = PageStatus.failed
+    elif needs_review or any(state != PhotoStatus.completed for state in photo_states):
+        page.status = PageStatus.review_needed
+    else:
+        page.status = PageStatus.completed
+    await _update_album_progress(session, page.album_id)
+
+
 async def process_page_pipeline(page_id: UUID, settings: Settings | None = None) -> dict:
     settings = settings or get_settings()
     async with get_session_factory()() as session:
@@ -1100,7 +1127,9 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
         ready_photos: dict[UUID, dict] = {}
         already_processed = page.status == PageStatus.completed
         if page.status not in {PageStatus.uploaded, PageStatus.completed}:
-            photos = (await session.scalars(select(ExtractedPhoto).where(ExtractedPhoto.page_id == page_id))).all()
+            photos = (await session.scalars(select(ExtractedPhoto).where(
+                ExtractedPhoto.page_id == page_id, ExtractedPhoto.active_detection(),
+            ))).all()
             for photo in photos:
                 released_path = (photo.enhancement_applied or {}).get("released_asset_path")
                 if not photo.storage_path or not Path(photo.storage_path).is_file():
@@ -1128,10 +1157,14 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
         await session.commit()
         ingestion = await ingestion_task_logic(session, page_id, settings, update_page_status=False)
         segmentation = await segmentation_task_logic(session, page_id, settings, update_page_status=False)
-        photo_ids = list(map(UUID, segmentation["photo_ids"]))
-        photo_ids = [photo_id for photo_id in photo_ids if photo_id not in ready_photos]
+        active_ids = set(await session.scalars(select(ExtractedPhoto.id).where(
+            ExtractedPhoto.page_id == page_id, ExtractedPhoto.active_detection(),
+        )))
+        photo_ids = [photo_id for photo_id in map(UUID, segmentation["photo_ids"])
+                     if photo_id in active_ids and photo_id not in ready_photos]
         correction_source, page_camera = None, None
         page_plane = None
+        page_substrate = None
         if photo_ids:
             correction_source, page_camera = await asyncio.to_thread(
                 load_crop_source, Path(page.storage_path), page.file_hash_sha256,
@@ -1154,6 +1187,14 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
                     reference = _measured_print_reference(row_id, mask, confidence, correction, *correction_source.shape[1::-1])
                     if reference is not None:
                         references.append(reference)
+                if masks:
+                    h_src, w_src = correction_source.shape[:2]
+                    occupied = [
+                        normalized_vertices_to_pixels([(pt["x"], pt["y"]) for pt in poly], w_src, h_src)
+                        for m in masks
+                        if (poly := m.get("visible_polygon") or m.get("polygon")) and len(poly) >= 3
+                    ]
+                    page_substrate = await asyncio.to_thread(estimate_page_substrate, correction_source, occupied)
                 if len(masks) >= 6:
                     page_plane = await asyncio.to_thread(
                         page_plane_from_prints, correction_source, page_camera.matrix if page_camera is not None else None,
@@ -1162,7 +1203,7 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
         corrections = [
             await perspective_correction_task_logic(
                 session, photo_id, settings, skip_if_exists=True, page_image=correction_source, page_camera=page_camera,
-                page_plane=page_plane,
+                page_plane=page_plane, page_substrate=page_substrate,
             )
             for photo_id in photo_ids
         ]

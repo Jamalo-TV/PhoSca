@@ -2152,7 +2152,13 @@ def _page_containers(detections: list[SegmentationDetection], image: np.ndarray)
             and boundary.get("edge_support", 1.0) < 0.12
         )
         broad_region = area > 0.40 or (area >= 0.16 and at_edge)
-        if not (broad_region or weak_outline):
+        detector_source = str(detections[index].mask.get("detector_source") or "")
+        classical_carrier = (
+            area >= 0.14
+            and not detector_source.startswith("yolo_onnx")
+            and detector_source != "chromatic_mount"
+        )
+        if not (broad_region or weak_outline or classical_carrier):
             continue
         children = []
         for child in credible:
@@ -2167,6 +2173,22 @@ def _page_containers(detections: list[SegmentationDetection], image: np.ndarray)
             children.append(child)
         if broad_region and len(children) >= 2 and sum(areas[child] for child in children) >= 0.25 * area:
             rejected.add(index)
+        elif classical_carrier and len(children) >= 2 and sum(areas[child] for child in children) >= 0.28 * area:
+            model_children = [
+                child for child in children
+                if str(detections[child].mask.get("detector_source") or "").startswith("yolo_onnx")
+                and detections[child].confidence >= 0.60
+            ]
+            if len(model_children) >= 2:
+                # Confirm the classical enclosure is not itself a clean single-print perimeter.
+                h_img, w_img = image.shape[:2]
+                try:
+                    seed, _ = quad_from_polygon(normalized_vertices_to_pixels(polygons[index], w_img, h_img))
+                    outline, _, reasons = refine_print_boundary(image, seed)
+                except (ValueError, cv2.error):
+                    outline, reasons = None, ["PRINT_BOUNDARY_UNSUPPORTED"]
+                if outline is None or reasons:
+                    rejected.add(index)
         elif weak_outline and len(children) == 1:
             child = children[0]
             child_boundary = detections[child].mask.get("boundary_evidence", {})
@@ -2330,6 +2352,7 @@ def _shared_source_growth(
 def _refine_source_contours(
     image: np.ndarray, result: SegmentationResult, settings: Settings, protected_regions: list[dict] | None,
 ) -> SegmentationResult:
+    from app.pipeline.edge_ownership import estimate_page_substrate
     from app.pipeline.perspective import apply_refined_visibility, measure_detected_visibility
     from app.pipeline.protected_regions import detect_protected_regions
 
@@ -2338,6 +2361,7 @@ def _refine_source_contours(
     if regions is None:
         regions = detect_protected_regions(image) if result.detections else []
     originals = [normalized_vertices_to_pixels(_detection_polygon(item), width, height) for item in result.detections]
+    substrate = estimate_page_substrate(image, originals) if originals else None
     candidates = {}
     for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
         if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
@@ -2346,6 +2370,7 @@ def _refine_source_contours(
             image, item.mask, own, [other for i, other in enumerate(originals) if i != index], regions,
             geometry_valid=item.geometry_valid, protect_regions=settings.enable_protected_region_guard,
             enable_classical_retry=settings.enable_classical_segmentation_fallback,
+            page_substrate=substrate,
         )
         if measured is not None:
             candidates[index] = measured

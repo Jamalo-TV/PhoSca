@@ -7,6 +7,11 @@ import numpy as np
 from app.pipeline.album_windows import ALBUM_WINDOW_OCCLUDED, ALBUM_WINDOW_SOURCE, ALBUM_WINDOW_STOCK_UNCERTAIN
 from app.pipeline.border_removal import CURVED_IMAGE_BOUNDARY, border_chord_quad, find_physical_border, wide_paper_motif_proposal
 from app.pipeline.crop_sampling import OWNED_BILINEAR, warp_owned_crop, warp_owned_outline
+from app.pipeline.edge_ownership import (
+    PageSubstrateModel,
+    detect_interior_gutter_split,
+    estimate_page_substrate,
+)
 from app.pipeline.geometry import (
     normalized_polygon_overlap,
     normalized_vertices_to_pixels,
@@ -419,7 +424,7 @@ def page_plane_from_prints(
     if len(masks) < 6:
         return None
     height, width = image.shape[:2]
-    quads = []
+    seeds = []
     for mask in masks:
         if mask.get("album_window_occluded") or mask.get("source") == ALBUM_WINDOW_SOURCE:
             continue
@@ -430,7 +435,17 @@ def page_plane_from_prints(
             seed = _order_points(seed)
             if _validate_quad(seed, width, height)["min_side"] < 60:
                 continue
-            quad, evidence, reasons = refine_print_boundary(image, seed)
+            seeds.append(seed)
+        except (KeyError, TypeError, ValueError, cv2.error):
+            continue
+    substrate = estimate_page_substrate(image, seeds) if seeds else None
+    quads = []
+    for index, seed in enumerate(seeds):
+        try:
+            quad, evidence, reasons = refine_print_boundary(
+                image, seed, neighbor_polygons=[other for i, other in enumerate(seeds) if i != index],
+                substrate=substrate,
+            )
         except (KeyError, TypeError, ValueError, cv2.error):
             continue
         if (quad is None or reasons or np.any((quad < .5) | (quad > np.array([width, height]) - 1.5))
@@ -786,6 +801,9 @@ def _dual_crop_result(
     full_mode = _geometry_for_mode(source_quad, matrix, full_image, page_width, page_height, rotation, full_reasons)
     if owned_sampling:
         full_mode["sampling"] = OWNED_BILINEAR
+    gutter_quad = (metadata.get("boundary_refinement") or {}).get("interior_gutter_suggested_quad")
+    if gutter_quad is not None and full_mode["status"] == "review_needed":
+        full_mode["suggested_warp_quad"] = gutter_quad
 
     independent = corner_mount_detected and set(full_reasons) <= _LOCALIZED_OCCLUSION_REASONS
     preview_only = bool(full_reasons) and set(full_reasons) <= _CROP_PREVIEW_REASONS
@@ -803,14 +821,14 @@ def _dual_crop_result(
         seam_seed = diagnostics.pop("curve_seed_quad", quad)
         if seam_seed is not None and four_rim_edges and inner is None and not independent:
             native_seed = cv2.perspectiveTransform(seam_seed.reshape(1, 4, 2), np.linalg.inv(matrix))[0]
-            traces, curved, disagrees = trace_motif_boundary(page, native_seed, all_edges)
+            traces, curved, disagrees, continuously_observed = trace_motif_boundary(page, native_seed, all_edges)
             if curved:
                 image_reasons.append(CURVED_IMAGE_BOUNDARY)
             elif disagrees and not image_reasons:
                 image_reasons.append("IMAGE_BOUNDARY_UNCERTAIN")
             if curved or disagrees or CURVED_IMAGE_BOUNDARY in image_reasons:
                 seam_traces = [_vertices_on_page(trace, page_width, page_height) for trace in traces]
-                if len(traces) == 4 and CURVED_IMAGE_BOUNDARY in image_reasons:
+                if continuously_observed and CURVED_IMAGE_BOUNDARY in image_reasons:
                     outline = close_motif_outline(native_seed, traces)
                 quad = None
         if independent and (quad is None or (inner is None and not four_rim_edges)):
@@ -1004,6 +1022,7 @@ def _inspect_print(
     page: np.ndarray, quad: np.ndarray, mask: dict, visible: np.ndarray | None,
     neighbors: list[np.ndarray], regions: list[dict], *, dual_mode: bool, manual: bool,
     allow_page_face_overlap: bool, protect_regions: bool, enable_classical_retry: bool,
+    substrate: PageSubstrateModel | None = None,
 ) -> _PrintInspection:
     height, width = page.shape[:2]
     metrics = _validate_quad(quad, width, height)
@@ -1012,7 +1031,11 @@ def _inspect_print(
     corner_mount = False
     edge_confirmation = False
     if dual_mode and not manual and mask.get("warp_quad") is None:
-        refined, boundary, reasons = refine_print_boundary(page, quad)
+        if substrate is None:
+            substrate = estimate_page_substrate(page, [quad, *neighbors])
+        refined, boundary, reasons = refine_print_boundary(
+            page, quad, neighbor_polygons=neighbors, substrate=substrate,
+        )
         if refined is not None and mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
             if not reasons:
                 extension = find_outer_stock_candidate(page, refined, neighbors)
@@ -1030,7 +1053,9 @@ def _inspect_print(
         if enable_classical_retry and "PRINT_OUTER_RIM_UNCERTAIN" in reasons:
             hypothesis = _outer_contour_hypothesis(page, quad)
             if hypothesis is not None:
-                recovered, evidence, remaining = refine_print_boundary(page, hypothesis)
+                recovered, evidence, remaining = refine_print_boundary(
+                    page, hypothesis, neighbor_polygons=neighbors, substrate=substrate,
+                )
                 if recovered is not None and not remaining:
                     refined, reasons = recovered, []
                     boundary = {**evidence, "seed": "local_outer_contour"}
@@ -1066,6 +1091,24 @@ def _inspect_print(
             covered, corner_mount = print_corner_coverage(page, quad)
             if covered and not reasons:
                 reasons.append("PRINT_POSSIBLY_OCCLUDED")
+        if not manual and reasons and set(reasons) & {
+            "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
+            "PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED",
+        }:
+            gutter = detect_interior_gutter_split(page, quad, substrate)
+            if gutter is not None:
+                gutter_quad, gutter_details = gutter
+                try:
+                    _validate_quad(gutter_quad, width, height)
+                except ValueError:
+                    pass
+                else:
+                    if not protect_regions or validate_protected_regions(
+                        gutter_quad, regions, width=width, height=height,
+                    )["passed"]:
+                        boundary["interior_gutter_split"] = gutter_details
+                        boundary["interior_gutter_suggested_quad"] = _vertices_on_page(gutter_quad, width, height)
+                        reasons.append("PRINT_INTERIOR_SEAM_DETECTED")
     protection = (
         validate_protected_regions(quad, regions, width=width, height=height)
         if protect_regions else {"passed": True, "regions_checked": 0, "violations": []}
@@ -1116,6 +1159,7 @@ def _source_visible_outline(
 def measure_detected_visibility(
     page: np.ndarray, mask: dict, visible: np.ndarray | None, neighbors: list[np.ndarray],
     regions: list[dict], *, geometry_valid: bool, protect_regions: bool, enable_classical_retry: bool,
+    page_substrate: PageSubstrateModel | None = None,
 ) -> tuple[np.ndarray, str] | None:
     if visible is None or not geometry_valid or mask.get("warp_quad") or mask.get("source") == ALBUM_WINDOW_SOURCE:
         return None
@@ -1126,7 +1170,7 @@ def measure_detected_visibility(
         inspection = _inspect_print(
             page, _order_points(seed), mask, visible, neighbors, regions,
             dual_mode=True, manual=False, allow_page_face_overlap=True, protect_regions=protect_regions,
-            enable_classical_retry=enable_classical_retry,
+            enable_classical_retry=enable_classical_retry, substrate=page_substrate,
         )
         return _source_visible_outline(page, mask, inspection, visible, neighbors, [])
     except (ValueError, cv2.error):
@@ -1152,6 +1196,7 @@ def correct_photo_crop(
     print_aspect_ratio: float | None = None,
     measured_page_references: list[MeasuredPrintReference] | None = None,
     neighbor_masks: list[dict] | None = None,
+    page_substrate: PageSubstrateModel | None = None,
 ) -> CropResult:
     height, width = page_image.shape[:2]
     mask = mask or {}
@@ -1182,6 +1227,7 @@ def correct_photo_crop(
         page_image, src_points, mask, visible, neighbor_polygons, regions,
         dual_mode=dual_mode, manual=manual, allow_page_face_overlap=allow_page_face_overlap,
         protect_regions=protect_regions, enable_classical_retry=enable_classical_retry,
+        substrate=page_substrate,
     )
     src_points, quad_metrics = inspection.quad, inspection.metrics
     boundary_refinement, full_reasons = inspection.boundary, inspection.reasons.copy()
