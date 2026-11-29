@@ -275,7 +275,7 @@ def released_variant_from_photo(photo: Any) -> str:
     """Re-evaluate legacy metadata at read time rather than trusting it."""
     metadata = getattr(photo, "enhancement_applied", None) or {}
     variants = variants_from_metadata(metadata)
-    if not variants:
+    if not any(isinstance(variants.get(name), dict) for name in ("source_corrected", "original")):
         return "original"
     return select_safe_variant(variants, photo_status=getattr(photo, "status", None), metadata=metadata)
 

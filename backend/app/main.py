@@ -12,7 +12,7 @@ from app.core.logging import configure_logging
 from app.core.rate_limit import limiter
 from app.database import get_session_factory
 from app.models import AuditLog
-from app.routers import albums, health, jobs, pages, photos, review, runs, search, training
+from app.routers import admin, albums, health, jobs, library, pages, photos, profiles, review, runs, search, training
 
 
 def error_response(request: Request, status_code: int, error: str, detail: str) -> JSONResponse:
@@ -68,6 +68,8 @@ def create_app() -> FastAPI:
                 structlog.get_logger(__name__).warning("mutation_audit_failed", error=str(exc))
 
         response.headers["X-Request-ID"] = request_id
+        if request.url.path.startswith("/api/v1/"):
+            response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
@@ -120,6 +122,9 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(albums.router)
+    app.include_router(admin.router)
+    app.include_router(profiles.router)
+    app.include_router(library.router)
     app.include_router(pages.router)
     app.include_router(jobs.router)
     app.include_router(photos.router)

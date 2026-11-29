@@ -28,6 +28,7 @@ class PrintPagePlane:
     independent_fits: tuple[np.ndarray, ...] = ()
     reference_photo_id: str | None = None
     reference_half_pixel_variation: float | None = None
+    affine_aspect_bound: float | None = None
 
     def estimate_aspect(self, points: np.ndarray) -> tuple[float, dict] | None:
         aspects = []
@@ -51,6 +52,8 @@ class PrintPagePlane:
         if self.reference_photo_id is not None:
             evidence.update(reference_photo_id=self.reference_photo_id,
                             reference_half_pixel_variation=self.reference_half_pixel_variation)
+        if self.affine_aspect_bound is not None:
+            evidence["affine_aspect_bound"] = self.affine_aspect_bound
         return aspects[0], evidence
 
 
@@ -197,29 +200,53 @@ def _fit_uncalibrated_metric(quads: np.ndarray, image_shape: tuple[int, ...]) ->
     return affine
 
 
-def fit_uncalibrated_page_plane(quads: list[np.ndarray], image_shape: tuple[int, ...]) -> PrintPagePlane | None:
+def _affine_aspect_bound(affine: np.ndarray) -> float:
+    # After affine rectification, the pinhole length metric is I + f² hhᵀ.
+    # Bound its anisotropy over the same focal range as single-print estimation.
+    horizon = affine[2, :2] / affine[0, 0]
+    return float(np.sqrt(1 + 4**2 * np.dot(horizon, horizon)) - 1)
+
+
+def _shallow_affine_preview(quads: np.ndarray, image_shape: tuple[int, ...]) -> np.ndarray | None:
+    result = _affine_page_map(quads, image_shape)
+    if result is None:
+        return None
+    affine, _ = result
+    return affine if _affine_aspect_bound(affine) <= .04 else None
+
+
+def fit_uncalibrated_page_plane(
+    quads: list[np.ndarray], image_shape: tuple[int, ...], *, affine_preview: bool = False,
+) -> PrintPagePlane | None:
     if len(quads) < _MIN_PAGE_PRINTS:
         return None
     candidates = np.asarray(quads)
     required = max(_MIN_PAGE_PRINTS, (2 * len(quads) + 2) // 3)
-    matrix = _fit_uncalibrated_metric(candidates, image_shape)
+    fit = _shallow_affine_preview if affine_preview else _fit_uncalibrated_metric
+    matrix = fit(candidates, image_shape)
     if matrix is None:
         return None
     supported = candidates[_supporting_quads(candidates, matrix)]
     if not _distributed_support(supported, required, image_shape):
         return None
     if len(supported) < len(candidates):
-        matrix = _fit_uncalibrated_metric(supported, image_shape)
+        matrix = fit(supported, image_shape)
         if matrix is None or not _supporting_quads(supported, matrix).all():
             return None
-    directions = supported[:, 1] - supported[:, 0]
-    angle_order = np.argsort(np.arctan2(directions[:, 1], directions[:, 0]) % (np.pi / 2), kind="stable")
-    # Each disjoint fit must explain a diverse set of print orientations.
-    first = _fit_uncalibrated_metric(supported[angle_order[::2]], image_shape)
-    second = _fit_uncalibrated_metric(supported[angle_order[1::2]], image_shape)
+    if affine_preview:
+        centers = supported.mean(axis=1)
+        order = np.lexsort((centers[:, 0], centers[:, 1]))
+        if not all(_distributed_support(supported[order[offset::2]], 3, image_shape) for offset in (0, 1)):
+            return None
+    else:
+        directions = supported[:, 1] - supported[:, 0]
+        order = np.argsort(np.arctan2(directions[:, 1], directions[:, 0]) % (np.pi / 2), kind="stable")
+    first = fit(supported[order[::2]], image_shape)
+    second = fit(supported[order[1::2]], image_shape)
     if first is None or second is None:
         return None
-    return PrintPagePlane(matrix, len(supported), (first, second))
+    aspect_bound = max(map(_affine_aspect_bound, (matrix, first, second))) if affine_preview else None
+    return PrintPagePlane(matrix, len(supported), (first, second), affine_aspect_bound=aspect_bound)
 
 
 def _anchor_metric(affine: np.ndarray, quad: np.ndarray, aspect: float) -> np.ndarray | None:

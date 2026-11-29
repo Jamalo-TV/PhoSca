@@ -20,7 +20,7 @@ from app.core.metrics import (
     SEGMENTATION_CONFIDENCE,
     SEGMENTATION_SECONDS,
 )
-from app.database import get_session_factory
+from app.database import dispose_engine, get_session_factory
 from app.models import (
     Album,
     AlbumStatus,
@@ -55,8 +55,10 @@ from app.pipeline.geometry import normalized_vertices_to_pixels
 from app.pipeline.image_ops import calculate_blur_score, load_image, save_jpeg, save_png, sha256_file
 from app.pipeline.ocr import classify_ocr_blocks, run_paddle_ocr, run_sidecar_ocr
 from app.pipeline.page_plane import MeasuredPrintReference, PrintPagePlane
-from app.pipeline.edge_ownership import PageSubstrateModel, estimate_page_substrate
-from app.pipeline.perspective import apply_refined_visibility, correct_photo_crop, page_plane_from_prints
+from app.pipeline.edge_ownership import PageSubstrateModel
+from app.pipeline.perspective import (
+    apply_refined_visibility, correct_photo_crop, page_plane_from_prints, page_substrate_from_masks,
+)
 from app.pipeline.presets import get_enhancement_config
 from app.pipeline.protected_regions import detect_protected_regions
 from app.pipeline.quality import segmentation_review_reasons
@@ -205,6 +207,9 @@ async def segmentation_task_logic(
         }
     stage = await start_stage(session, run, "segmentation", input_path=Path(page.storage_path))
 
+    page.training_edit_consent = None
+    page.processing_metadata = {key: value for key, value in (page.processing_metadata or {}).items()
+                                if key not in {"customer_checked", "customer_edited"}}
     prior_review_required = page.status == PageStatus.review_needed
     page.status = PageStatus.processing
     image = await asyncio.to_thread(load_image, Path(page.storage_path))
@@ -1121,7 +1126,7 @@ async def refresh_page_review_status(session: AsyncSession, page_id: UUID, setti
 async def process_page_pipeline(page_id: UUID, settings: Settings | None = None) -> dict:
     settings = settings or get_settings()
     async with get_session_factory()() as session:
-        page = await session.get(Page, page_id)
+        page = await session.get(Page, page_id, with_for_update=True)
         if page is None:
             raise ValueError(f"Page not found: {page_id}")
         ready_photos: dict[UUID, dict] = {}
@@ -1188,13 +1193,7 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
                     if reference is not None:
                         references.append(reference)
                 if masks:
-                    h_src, w_src = correction_source.shape[:2]
-                    occupied = [
-                        normalized_vertices_to_pixels([(pt["x"], pt["y"]) for pt in poly], w_src, h_src)
-                        for m in masks
-                        if (poly := m.get("visible_polygon") or m.get("polygon")) and len(poly) >= 3
-                    ]
-                    page_substrate = await asyncio.to_thread(estimate_page_substrate, correction_source, occupied)
+                    page_substrate = await asyncio.to_thread(page_substrate_from_masks, correction_source, masks)
                 if len(masks) >= 6:
                     page_plane = await asyncio.to_thread(
                         page_plane_from_prints, correction_source, page_camera.matrix if page_camera is not None else None,
@@ -1292,4 +1291,11 @@ async def process_pages_serialized(page_ids: list[UUID], settings: Settings | No
 
 
 def run_async(coro):
-    return asyncio.run(coro)
+    async def run_worker_task():
+        try:
+            return await coro
+        finally:
+            # Celery opens a fresh event loop per task. Pooled async connections belong to that loop.
+            await dispose_engine()
+
+    return asyncio.run(run_worker_task())

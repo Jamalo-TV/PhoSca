@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     yolo_model_path: Path = Field(default=Path("/app/models/yolov8-seg-album.onnx"), alias="YOLO_MODEL_PATH")
     visible_mask_model_path: Path | None = Field(default=None, alias="VISIBLE_MASK_MODEL_PATH")
     model_manifest_path: Path = Field(default=Path("/app/models/manifest.json"), alias="MODEL_MANIFEST_PATH")
+    auto_model_dir: Path = Field(default=Path("/app/model-releases"), alias="AUTO_MODEL_DIR")
     require_registered_models: bool = Field(default=True, alias="REQUIRE_REGISTERED_MODELS")
     segmentation_calibration_path: Path = Field(
         default=Path("/app/models/segmentation-calibration.json"), alias="SEGMENTATION_CALIBRATION_PATH"
@@ -81,5 +82,14 @@ class Settings(BaseSettings):
 
 
 @lru_cache
-def get_settings() -> Settings:
+def configured_settings() -> Settings:
     return Settings()
+
+
+def get_settings() -> Settings:
+    from app.pipeline.model_registry import active_detector
+
+    return active_detector(configured_settings())
+
+
+get_settings.cache_clear = configured_settings.cache_clear

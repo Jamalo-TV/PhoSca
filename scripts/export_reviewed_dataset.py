@@ -266,7 +266,12 @@ def build_manifest_records(
 def _database_rows(database_url: str, album_id: str | None) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     sync_url = database_url.replace("+asyncpg", "").replace("+aiosqlite", "")
     engine = create_engine(sync_url)
-    album_filter = "WHERE p.album_id = :album_id" if album_id else ""
+    # Personal profiles contribute only through the consent-aware batch trainer.
+    album_filter = """WHERE NOT EXISTS (
+        SELECT 1 FROM albums a JOIN tenants t ON a.tenant_id = t.id
+        WHERE a.id = p.album_id AND t.name LIKE 'phosca/local/%')"""
+    if album_id:
+        album_filter += " AND p.album_id = :album_id"
     params = {"album_id": str(UUID(album_id))} if album_id else {}
     with engine.connect() as connection:
         pages = [

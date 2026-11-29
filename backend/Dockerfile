@@ -9,6 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --gid 1000 app && adduser --disabled-password --gecos "" --uid 1000 --gid 1000 app
+RUN install -d -o app -g app /app/model-releases
 
 WORKDIR /app
 
@@ -28,7 +29,7 @@ RUN --mount=type=secret,id=registry_ca \
     fi \
     && pip install -r /app/requirements.txt
 
-FROM base
+FROM base AS runtime
 ENV PATH="/opt/phosca/bin:$PATH"
 COPY backend/app /app/app
 COPY alembic.ini /app/alembic.ini
@@ -37,3 +38,12 @@ COPY scripts/create_api_key.py scripts/prepare_yolo_dataset.py scripts/validate_
 COPY --from=dependencies /opt/phosca /opt/phosca
 
 USER app
+
+FROM runtime AS trainer
+USER root
+RUN pip list --format=freeze | grep -Ei '^(numpy|opencv-python(-headless)?|onnxruntime|pillow)==' > /tmp/scanner-versions \
+    && pip install -c /tmp/scanner-versions "ultralytics>=8.3,<9" "onnx>=1.16,<2" "onnxslim>=0.1,<1" "filelock>=3.13,<4"
+COPY scripts/auto_train.py scripts/detection_comparison.py scripts/customer_training.py scripts/train_segmentation_model.py scripts/export_reviewed_yolo_labels.py /app/scripts/
+USER app
+
+FROM runtime AS api

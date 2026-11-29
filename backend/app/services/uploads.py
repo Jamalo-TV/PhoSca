@@ -1,4 +1,5 @@
 import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ async def save_page_uploads(
     album_id: UUID,
     files: list[UploadFile],
     idempotent_retry: bool = False,
+    analyze: bool = True,
 ) -> PageUploadResponse:
     if not files:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one file is required.")
@@ -45,6 +47,7 @@ async def save_page_uploads(
         settings=settings,
         album_id=album_id,
         validated_uploads=validated_uploads,
+        analyze=analyze,
         idempotent_retry=idempotent_retry,
     )
 
@@ -56,8 +59,9 @@ async def save_validated_page_uploads(
     album_id: UUID,
     validated_uploads: list[ValidatedUpload],
     idempotent_retry: bool = False,
+    analyze: bool = True,
 ) -> PageUploadResponse:
-    album = await session.get(Album, album_id)
+    album = await session.get(Album, album_id, with_for_update=True, populate_existing=True)
     if album is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Album not found.")
 
@@ -92,6 +96,8 @@ async def save_validated_page_uploads(
 
             page = Page(
                 id=page_id,
+                # PostgreSQL's now() is shared by the entire upload transaction.
+                created_at=datetime.now(timezone.utc),
                 album_id=album.id,
                 original_filename=validated_upload.original_filename,
                 storage_path=str(storage_path),
@@ -124,8 +130,11 @@ async def save_validated_page_uploads(
             created_pages.append(page)
 
         album.total_pages += len(saved_paths)
-        if saved_paths and settings.auto_analyze_uploads:
-            album.status = AlbumStatus.processing
+        if saved_paths:
+            if analyze and settings.auto_analyze_uploads:
+                album.status = AlbumStatus.processing
+            elif album.status != AlbumStatus.processing:
+                album.status = AlbumStatus.pending
         await session.commit()
     except Exception:
         await session.rollback()

@@ -19,7 +19,7 @@ def _fingerprint_settings(settings: Settings) -> tuple[str, dict[str, Any]]:
     """Hash all non-secret pipeline settings used for deterministic replay."""
     raw = settings.model_dump()
     # URLs can contain secrets and do not alter image semantics.
-    for name in ("database_url", "redis_url", "cors_origins"):
+    for name in ("database_url", "redis_url", "cors_origins", "auto_model_dir"):
         raw.pop(name, None)
     normalized = json.loads(json.dumps(raw, default=str, sort_keys=True))
     fingerprint = hashlib.sha256(json.dumps(normalized, separators=(",", ":"), sort_keys=True).encode()).hexdigest()

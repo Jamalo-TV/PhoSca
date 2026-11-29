@@ -4,13 +4,17 @@ interior pocket seam detection, and classical carrier filtering.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
 
 from app.evaluation.cropping import _source_center_footprint
 from app.pipeline.crop_sampling import warp_owned_crop
+from app.pipeline.edge_ownership import estimate_page_substrate, sample_lab_float32
 from app.pipeline.geometry import normalized_vertices_to_pixels
+from app.pipeline.image_ops import load_image
 from app.pipeline.perspective import correct_photo_crop
 from app.pipeline.segmentation import SegmentationDetection, _page_containers
 
@@ -416,3 +420,59 @@ def test_inverted_album_page_edge_is_rejected_and_refit_to_print() -> None:
     )
     assert float(np.linalg.norm(corners - target, axis=1).max()) < 2.5
     assert crop.metadata["boundary_refinement"]["top"].get("rejected_album_page_edge_offset_px") is not None
+
+
+def test_cropped_and_wide_views_of_dense_album_sample_the_same_backing() -> None:
+    image = np.full((*SIZE, 3), (45, 58, 74), np.uint8)
+    image[133:564, 279:739] = (210, 223, 229)
+    prints = [_rect(x, y, x + 120, y + 174) for x in (295, 450, 605) for y in (149, 366)]
+    for index, quad in enumerate(prints):
+        _paint_motif(image, quad, seed=index)
+    point = np.float32([[435, 344]])
+    expected = sample_lab_float32(image, point)
+    origin = np.array([279, 133], np.float32)
+    wide = estimate_page_substrate(image, prints)
+    close = estimate_page_substrate(image[133:564, 279:739], [quad - origin for quad in prints])
+    assert wide.available and close.available
+    np.testing.assert_allclose(wide.predict(point), expected, atol=1.5)
+    np.testing.assert_allclose(close.predict(point - origin), expected, atol=1.5)
+
+
+def test_oblique_print_with_a_flared_proposal_recovers_the_photographed_corner() -> None:
+    # Observed proposal on a curved album leaf. One corner follows the album
+    # to the edge of the camera frame, over 100 source pixels beyond the print.
+    directory = Path(__file__).resolve().parents[3] / "data/golden_fixtures"
+    page = load_image(directory / "page_31.jpg")
+    height, width = page.shape[:2]
+    peer, target = np.loadtxt(directory / "labels/page_31.txt")[:, 1:].reshape(2, 4, 2)
+    proposal = np.float32([[.57718, .31214], [.82376, .48150], [.66745, 1], [.38413, .79781]])
+    dims = np.float32([width - 1, height - 1])
+    crop = correct_photo_crop(
+        page, {}, _proposal(proposal * dims, (height, width), detector="contrast_region"),
+        dual_mode=True, auto_orient=False, protected_regions=[], neighbor_masks=[_proposal(peer * dims, (height, width))],
+    )
+    full = crop.metadata["crop_modes"]["full_print"]
+    corners = normalized_vertices_to_pixels([(p["x"], p["y"]) for p in full["warp_quad"]], width, height)
+    assert np.linalg.norm(corners[2] - target[2] * dims) < 3
+    assert np.linalg.norm(corners - target * dims, axis=1).max() < 7
+    assert full["status"] == "review_needed"
+    assert "PRINT_EDGE_CONFIRMATION_REQUIRED" in full["reason_codes"]
+
+
+def test_visible_part_of_an_edge_can_resolve_an_overlapping_peer_proposal() -> None:
+    directory = Path(__file__).resolve().parents[3] / "data/golden_fixtures"
+    page = load_image(directory / "page_37.jpg")
+    height, width = page.shape[:2]
+    peer, target = np.loadtxt(directory / "labels/page_37.txt")[:, 1:].reshape(2, 4, 2)
+    seed = target.copy()
+    seed[:, 0] = [.5858, .8919, .8372, .5874]
+    peer[2, 0] = .609  # The coarse mask of the print on the left crosses the photographed seam.
+    dims = np.float32([width - 1, height - 1])
+    crop = correct_photo_crop(
+        page, {}, _proposal(seed * dims, (height, width)), dual_mode=True, auto_orient=False,
+        protected_regions=[], neighbor_masks=[_proposal(peer * dims, (height, width))],
+    )
+    full = crop.metadata["crop_modes"]["full_print"]
+    corners = normalized_vertices_to_pixels([(p["x"], p["y"]) for p in full["warp_quad"]], width, height)
+    assert np.linalg.norm((corners - target * dims)[[0, 3]], axis=1).max() < 4
+    assert "PRINT_EDGE_CONFIRMATION_REQUIRED" in full["reason_codes"]

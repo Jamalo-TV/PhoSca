@@ -122,8 +122,9 @@ def estimate_page_substrate(
     gutter_band = None
     hull_rim_safe = None
     rim_safe_occupied = None
-    raw_occupied_fraction = float((occupied > 0).mean())
+    layout_density = 0.0
     if occupied.any():
+        print_area = np.count_nonzero(occupied)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))
         # Use a wider exclusion margin when sampling album pixels so a proposal
         # starting inside a print's motif cannot leak its own white paper border into
@@ -139,12 +140,12 @@ def estimate_page_substrate(
         occupied = cv2.dilate(occupied, kernel)
         apron_band = near_prints & (rim_safe_occupied == 0)
         if len(valid_polys) >= 2:
-            # Pixels inside the convex hull of all photos are guaranteed inside the
-            # album page, completely free of external table/floor/ceiling background.
+            # Prefer gaps among the prints, away from the outer edge of the leaf.
             hull = cv2.convexHull(np.vstack(valid_polys))
             hull_mask = cv2.fillConvexPoly(np.zeros((sh, sw), dtype=np.uint8), hull, 1) > 0
             hull_rim_safe = hull_mask & (rim_safe_occupied == 0)
             gutter_band = hull_mask & (occupied == 0)
+            layout_density = print_area / np.count_nonzero(hull_mask)
 
     frame = np.zeros((sh, sw), dtype=bool)
     margin = max(2, round(0.01 * min(sh, sw)))
@@ -162,18 +163,16 @@ def estimate_page_substrate(
         if np.count_nonzero(free) < 80:
             return _empty_substrate(width, height)
 
-    # Choose substrate sample region:
-    # 1. Rim-safe pixels inside the photos' convex hull (guaranteed album page, zero table/rims).
-    # 2. On densely packed multi-photo pages (>= 55% photo coverage, e.g. 5-photo grids),
-    #    use inter-photo gutters inside the convex hull so outer floor tiles cannot contaminate.
-    # 3. Otherwise use rim-safe unoccupied page pixels (or apron fallback).
+    # In a dense layout the gaps can be narrower than the rim exclusion band.
+    # Measure packing within the prints' hull so framing the album on a table
+    # does not change which material we sample.
     chosen = free
     if hull_rim_safe is not None and np.count_nonzero(frame & hull_rim_safe) >= 250:
         chosen = frame & hull_rim_safe
     elif (
         gutter_band is not None
         and len(valid_polys) >= 3
-        and raw_occupied_fraction >= 0.60
+        and layout_density >= 0.60
         and np.count_nonzero(free & gutter_band) >= 200
     ):
         chosen = free & gutter_band

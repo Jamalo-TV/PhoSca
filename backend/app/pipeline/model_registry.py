@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.config import Settings
 
 
 class ModelArtifactError(ValueError):
@@ -53,3 +57,43 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
     if not record.get("license"):
         raise ModelArtifactError(f"model artifact lacks license metadata: {identifier}")
     return {"id": identifier, "sha256": actual_hash, "license": record["license"], "input": record.get("input")}
+
+
+def _signature(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=8)
+def _digest(path: Path, signature: tuple) -> str:
+    return sha256(path)
+
+
+def artifact_digest(path: Path) -> str:
+    return _digest(path, _signature(path))
+
+
+@lru_cache(maxsize=4)
+def _release_record(path: Path, signature: tuple) -> dict | None:
+    return json.loads(path.read_bytes())["active"]
+
+
+def active_detector(settings: "Settings") -> "Settings":
+    """Resolve one immutable, verified detector for the lifetime of this scan."""
+    state = settings.auto_model_dir / "state.json"
+    try:
+        record = _release_record(state, _signature(state))
+        if not record:
+            return settings
+        digest = record["sha256"]
+        if (not isinstance(digest, str) or len(digest) != 64 or set(digest) - set("0123456789abcdef")
+                or record["base_sha256"] != artifact_digest(settings.yolo_model_path)
+                or record["base_manifest"] != artifact_digest(settings.model_manifest_path)):
+            return settings
+        model = settings.auto_model_dir / digest / settings.yolo_model_path.name
+        manifest = model.with_name("manifest.json")
+        if (artifact_digest(manifest) != record["manifest_sha256"] or artifact_digest(model) != digest):
+            return settings
+        return settings.model_copy(update={"yolo_model_path": model, "model_manifest_path": manifest})
+    except (OSError, ValueError, KeyError, TypeError):
+        return settings

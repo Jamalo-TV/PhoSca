@@ -186,11 +186,35 @@ def test_uncalibrated_plane_abstains_for_aligned_prints_and_mixed_planes():
     aligned = [_projected_corners(120, 90, (x, y), (0, 0, 0), page_tilt=25)
                for x in (120, 310, 500, 690) for y in (128, 340, 500)]
     assert fit_uncalibrated_page_plane(aligned, (640, 840, 3)) is None
+    assert fit_uncalibrated_page_plane(aligned, (640, 840, 3), affine_preview=True) is None
 
     mixed = [_projected_corners(120, 90, (x, y), (0, 0, roll), page_tilt=tilt)
              for y, tilt in ((130, 28), (450, -33))
              for x, roll in ((120, -25), (310, 16), (500, -22), (690, 18))]
     assert fit_uncalibrated_page_plane(mixed, (640, 840, 3)) is None
+    assert fit_uncalibrated_page_plane(mixed, (640, 840, 3), affine_preview=True) is None
+
+
+def test_aligned_prints_on_a_nearly_frontal_page_supply_only_a_reviewed_aspect():
+    from app.evaluation.crop_fixtures import geometry_seed, synthetic_crop_pages
+    from app.pipeline.crop_sampling import OWNED_BILINEAR
+    from app.pipeline.perspective import page_plane_from_prints
+
+    fixture = next(item for item in synthetic_crop_pages("development") if item.name == "dense_gutters")
+    page = fixture.image
+    seeds = [geometry_seed(item, page.shape) for item in fixture.prints]
+    plane = page_plane_from_prints(page, None, [mask for _, mask in seeds])
+    assert plane is not None
+    assert 0 < plane.affine_aspect_bound <= .04
+    crop = correct_photo_crop(page, *seeds[0], dual_mode=True, auto_orient=False, page_plane=plane,
+                              neighbor_masks=[mask for _, mask in seeds[1:]], protected_regions=[])
+    assert crop.metadata["aspect_ratio_estimation"]["method"] == "affine_page_preview"
+    for name, mode in crop.metadata["crop_modes"].items():
+        h, w = fixture.prints[0].reference_modes[name].shape
+        assert (mode["shape"]["width"] - 1) / (mode["shape"]["height"] - 1) == pytest.approx((w - 1) / (h - 1), rel=.015)
+        assert mode["status"] == "review_needed"
+        assert "PRINT_ASPECT_UNCERTAIN" in mode["reason_codes"]
+        assert mode["sampling"] == OWNED_BILINEAR
 
 
 @pytest.mark.parametrize("calibrated", (True, False), ids=("camera-model", "different-print-angles"))

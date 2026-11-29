@@ -411,7 +411,7 @@ async def add_review_event(
     client_metadata = deepcopy(payload.metadata)
     event_metadata = {
         "schema_version": 2,
-        "tenant_id": str(principal.tenant_id) if principal else None,
+        "tenant_id": str(principal.tenant_id) if principal and principal.tenant_id else None,
         "client": client_metadata,
         "snapshot": snapshot,
     }
@@ -453,7 +453,8 @@ async def review_progress(
 ):
     query = select(ReviewEvent)
     if principal is not None:
-        query = query.where(ReviewEvent.event_metadata["tenant_id"].as_string() == str(principal.tenant_id))
+        tenant_id = str(principal.tenant_id) if principal.tenant_id else None
+        query = query.where(ReviewEvent.event_metadata["tenant_id"].as_string() == tenant_id)
     events = (await session.scalars(query)).all()
     by_type: dict[str, int] = {}
     for event in events:

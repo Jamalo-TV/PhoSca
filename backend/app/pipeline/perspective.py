@@ -33,6 +33,7 @@ from app.pipeline.page_plane import (
     measured_page_aspect,
 )
 from app.pipeline.print_edges import (
+    PRINT_EDGE_CONFIRMATION_REQUIRED,
     continuous_motif_rim,
     missing_corner_material,
     observed_rim_points,
@@ -48,8 +49,7 @@ _PRINT_BOUNDARY_SOURCE = "physical_print_boundary"
 _PAPER_RIM_SOURCE = "visible_paper_rim"
 _REFINED_VISIBILITY_SOURCES = {_PRINT_BOUNDARY_SOURCE, _PAPER_RIM_SOURCE}
 _LOCALIZED_OCCLUSION_REASONS = {"PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED"}
-_PRINT_EDGE_CONFIRMATION = "PRINT_EDGE_CONFIRMATION_REQUIRED"
-_CROP_PREVIEW_REASONS = {_PRINT_EDGE_CONFIRMATION, PRINT_ASPECT_REFERENCE_REVIEW}
+_CROP_PREVIEW_REASONS = {PRINT_EDGE_CONFIRMATION_REQUIRED, PRINT_ASPECT_REFERENCE_REVIEW, "PRINT_ASPECT_UNCERTAIN"}
 
 
 @dataclass(frozen=True)
@@ -457,7 +457,11 @@ def page_plane_from_prints(
     if camera is not None:
         return fit_calibrated_page_plane(quads, camera, image.shape)
     plane = fit_uncalibrated_page_plane(quads, image.shape)
-    return plane if plane is not None else fit_measured_page_plane(image, quads, measured_references or [])
+    if plane is not None:
+        return plane
+    if measured_references:
+        return fit_measured_page_plane(image, quads, measured_references)
+    return fit_uncalibrated_page_plane(quads, image.shape, affine_preview=True)
 
 
 def _crop_dimensions(
@@ -592,6 +596,12 @@ def _proposal_polygon(mask: dict, width: int, height: int) -> np.ndarray | None:
         return normalized_vertices_to_pixels([(point["x"], point["y"]) for point in polygon], width, height)
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def page_substrate_from_masks(image: np.ndarray, masks: list[dict]) -> PageSubstrateModel | None:
+    width, height = image.shape[1::-1]
+    occupied = [poly for mask in masks if (poly := _proposal_polygon(mask, width, height)) is not None]
+    return estimate_page_substrate(image, occupied) if occupied else None
 
 
 def apply_refined_visibility(mask: dict | None, correction: dict) -> dict | None:
@@ -1032,7 +1042,7 @@ def _inspect_print(
     edge_confirmation = False
     if dual_mode and not manual and mask.get("warp_quad") is None:
         if substrate is None:
-            substrate = estimate_page_substrate(page, [quad, *neighbors])
+            substrate = estimate_page_substrate(page, [visible if visible is not None else quad, *neighbors])
         refined, boundary, reasons = refine_print_boundary(
             page, quad, neighbor_polygons=neighbors, substrate=substrate,
         )
@@ -1093,7 +1103,7 @@ def _inspect_print(
                 reasons.append("PRINT_POSSIBLY_OCCLUDED")
         if not manual and reasons and set(reasons) & {
             "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
-            "PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED",
+            "PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED", PRINT_EDGE_CONFIRMATION_REQUIRED,
         }:
             gutter = detect_interior_gutter_split(page, quad, substrate)
             if gutter is not None:
@@ -1119,7 +1129,7 @@ def _inspect_print(
         protection["review_untrimmed"] = True
         reasons.append("POSSIBLE_CONTENT_CUTOFF")
     if edge_confirmation and not reasons:
-        reasons.append(_PRINT_EDGE_CONFIRMATION)
+        reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
     return _PrintInspection(quad, metrics, boundary, reasons, corner_mount, protection)
 
 
@@ -1257,9 +1267,13 @@ def correct_photo_crop(
             target_width, target_height, aspect, _ = _crop_dimensions(
                 src_points, width, height, metric=dual_mode, camera_matrix=None, print_aspect_ratio=estimate[0],
             )
-            method = "measured_page_plane" if page_plane.reference_photo_id is not None else "estimated_page_plane"
-            aspect.update(method=method, page_plane=estimate[1])
-            aspect_reasons = [PRINT_ASPECT_REFERENCE_REVIEW]
+            if page_plane.affine_aspect_bound is not None:
+                aspect.update(method="affine_page_preview", page_plane=estimate[1])
+                aspect_reasons = ["PRINT_ASPECT_UNCERTAIN"]
+            else:
+                method = "measured_page_plane" if page_plane.reference_photo_id is not None else "estimated_page_plane"
+                aspect.update(method=method, page_plane=estimate[1])
+                aspect_reasons = [PRINT_ASPECT_REFERENCE_REVIEW]
     full_reasons.extend(aspect_reasons)
     if target_width * target_height > 2 * width * height:
         raise ValueError("excessive_perspective_output_area")

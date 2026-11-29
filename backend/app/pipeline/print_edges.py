@@ -16,7 +16,10 @@ from app.pipeline.edge_ownership import (
     estimate_own_rim_lab,
     estimate_page_substrate,
     is_substrate_masquerading_as_rim,
+    sample_lab_float32,
 )
+
+PRINT_EDGE_CONFIRMATION_REQUIRED = "PRINT_EDGE_CONFIRMATION_REQUIRED"
 
 
 def _side_line(
@@ -862,50 +865,136 @@ def _side_near_neighbor(
     return False
 
 
-def _outward_recovery_is_safe(
+def _multiscale_print_side(
     image: np.ndarray,
     start: np.ndarray,
     end: np.ndarray,
-    cand_line: np.ndarray,
+    reach: int,
     neighbor_polygons: Sequence[np.ndarray],
-    substrate: PageSubstrateModel | None,
-) -> bool:
-    """Ensure a coarse outward recovery stays inside the print and out of neighbors."""
+    substrate: PageSubstrateModel,
+    own_rim: np.ndarray | None,
+) -> tuple[np.ndarray, dict] | None:
+    """Locate a missed side at print scale and verify its material at source resolution."""
     tangent = end - start
     length = float(np.linalg.norm(tangent))
-    if length < 12.0:
-        return False
+    if length < 320:
+        return None
+    scale = 240.0 / length
     inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
-    first, last = _line_endpoints(start, end, cand_line)
-    positions = first + np.linspace(0.15, 0.85, 32, dtype=np.float32)[:, None] * (last - first)
-    upper = np.array(image.shape[1::-1], dtype=np.float32) - 1
-    in_pts = positions + 2.5 * inward
-    out_pts = positions - 3.5 * inward
-    if np.any((in_pts < 0) | (in_pts > upper) | (out_pts < 0) | (out_pts > upper)):
-        return False
-    for poly in neighbor_polygons:
-        pts = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
-        if len(pts) < 3:
+    extent = np.array(image.shape[1::-1])
+    pad = reach + int(np.ceil(5 / scale))
+    origin = np.maximum(0, np.floor(np.minimum(start, end)).astype(int) - pad)
+    limit = np.minimum(extent, np.ceil(np.maximum(start, end)).astype(int) + pad + 1)
+    roi = image[origin[1]:limit[1], origin[0]:limit[0]]
+    size = np.maximum(2, np.rint((limit - origin) * scale).astype(int))
+    small = cv2.resize(roi, tuple(size), interpolation=cv2.INTER_AREA)
+    gain = size / (limit - origin)
+    a, b = np.float32((np.array([start, end]) - origin + .5) * gain - .5)
+    radius = max(4, round(reach * scale))
+    coarse, evidence = _side_line(small, a, b, radius, max_slope=.26)
+    if coarse is None or evidence["support"] < .82 or evidence["corner_support"] < .55:
+        return None
+    ends = np.array(_line_endpoints(a, b, coarse))
+    small_normal = np.array([a[1] - b[1], b[0] - a[0]]) / np.linalg.norm(b - a)
+    # _side_line returns the first inside pixel center. Undo its half-pixel
+    # offset before changing grids, then apply it in native pixels.
+    first, last = np.float32((ends - .5 * small_normal + .5) / gain + origin - .5 + .5 * inward)
+    native_radius = max(4, int(np.ceil(2.5 / scale)))
+    fractions = np.linspace(.06, .94, 48, dtype=np.float32)[:, None]
+    measured = None
+    fine, native = _side_line(image, first, last, native_radius)
+    if fine is not None and native["support"] >= .82 and native["corner_support"] >= .55:
+        first, last = _line_endpoints(first, last, fine)
+        evidence = native
+    else:
+        # A gently bowed edge can miss the one-pixel straight-line fit over
+        # its full length. Locate each endpoint from its own half of the edge.
+        mid = (first + last) / 2
+        halves = [_side_line(image, a, b, native_radius) for a, b in ((first, mid), (mid, last))]
+        if all(line is not None and piece["support"] >= .82 and piece["corner_support"] >= .55
+               for line, piece in halves):
+            head, left_mid = _line_endpoints(first, mid, halves[0][0])
+            right_mid, tail = _line_endpoints(mid, last, halves[1][0])
+            if np.linalg.norm(left_mid - right_mid) <= native_radius:
+                first, last = head, tail
+                measured = np.where(fractions < .5, first + 2 * fractions * (left_mid - first),
+                                    last + 2 * (1 - fractions) * (right_mid - last))
+        evidence["maximum_residual_px"] = round(evidence["maximum_residual_px"] / scale, 4)
+
+    if measured is None:
+        measured = first + fractions * (last - first)
+    seed = start + fractions * tangent
+    support = _edge_material_support(image, measured, seed, inward, max(3.0, 1.5 / scale),
+                                     neighbor_polygons, substrate, own_rim)
+    if support is None:
+        return None
+    line = np.cross([*first, 1.0], [*last, 1.0])
+    return line / np.linalg.norm(line[:2]), {
+        **evidence, "multiscale_recovery": True, "search_radius_px": reach,
+        "exterior_support": round(support, 4),
+    }
+
+
+def _edge_material_support(
+    image: np.ndarray, measured: np.ndarray, seed: np.ndarray, inward: np.ndarray, depth: float,
+    neighbor_polygons: Sequence[np.ndarray], substrate: PageSubstrateModel, own_rim: np.ndarray | None,
+) -> float | None:
+    outside, inside = measured - depth * inward, measured + depth * inward
+    # Sample the disputed strip as well as the optical edge. A line inside a
+    # scene can be perfectly straight, but the discarded pixels must be album
+    # backing or belong to a neighboring photograph.
+    strip = measured[:, None] + np.float32([.25, .55, .85])[None, :, None] * (seed - measured)[:, None]
+    samples = np.concatenate((outside[:, None], inside[:, None], strip), axis=1)
+    if np.any((samples < 0) | (samples > np.array(image.shape[1::-1]) - 1)):
+        return None
+    lab = sample_lab_float32(image, samples)
+    residual = lab - substrate.predict(samples)
+    tolerance = max(16.0, substrate.tolerance(scale=3.0, ceiling=24.0))
+    anchors = np.linalg.norm(residual[:, 0], axis=1) <= tolerance
+    if anchors.mean() < .30:
+        return None
+    # A curled album leaf can be locally darker than the page-wide lighting plane.
+    local_bias = np.median(residual[anchors, 0], axis=0)
+    distance = np.linalg.norm(residual - local_bias, axis=2)
+    page_like = distance <= tolerance
+    peer = np.zeros(page_like.shape, dtype=bool)
+    low, high = samples.min(axis=(0, 1)), samples.max(axis=(0, 1))
+    for polygon in neighbor_polygons:
+        if np.any(polygon.max(axis=0) < low) or np.any(polygon.min(axis=0) > high):
             continue
-        low, high = pts.min(axis=0), pts.max(axis=0)
-        if np.any(in_pts.max(axis=0) < low) or np.any(in_pts.min(axis=0) > high):
-            continue
-        if sum(cv2.pointPolygonTest(pts, (float(px), float(py)), False) >= 0 for px, py in in_pts[::2]) >= 4:
-            return False
-    if substrate is not None and substrate.available:
-        in_lab = bgr_image_to_lab_float32(
-            cv2.remap(image, in_pts[:, 0:1].astype(np.float32), in_pts[:, 1:2].astype(np.float32), cv2.INTER_LINEAR)
-        )[:, 0]
-        out_lab = bgr_image_to_lab_float32(
-            cv2.remap(image, out_pts[:, 0:1].astype(np.float32), out_pts[:, 1:2].astype(np.float32), cv2.INTER_LINEAR)
-        )[:, 0]
-        d_in = float(np.median(substrate.distance(in_lab, in_pts)))
-        d_out = float(np.median(substrate.distance(out_lab, out_pts)))
-        tol = substrate.tolerance()
-        # Reject if inside the expanded edge is substrate while outside is non-substrate.
-        if d_in <= tol and d_out > max(tol + 4.0, 2.0 * d_in + 3.0):
-            return False
-    return True
+        contour = np.asarray(polygon, dtype=np.float32)
+        peer |= np.array([cv2.pointPolygonTest(contour, tuple(pt), False) >= 0
+                          for pt in samples.reshape(-1, 2)]).reshape(peer.shape)
+    material_step = np.linalg.norm(lab[:, 1] - lab[:, 0], axis=1) >= 7
+    exposed = page_like[:, 0] & (distance[:, 1] > distance[:, 0] + 4)
+    offset = (measured - seed) @ inward
+    # A coarse peer mask can spill across a real seam. An inward move may
+    # relinquish that shared strip if exposed backing corroborates the edge.
+    open_page = exposed & ~peer[:, 0] & ~peer[:, 1]
+    peer_edge = peer[:, 0] & (~peer[:, 1] | (offset >= 0))
+    supported = material_step & ((exposed & ~peer[:, 1]) | peer_edge)
+    if open_page.mean() < .30 or supported.mean() < .72:
+        return None
+    removed, added = offset > 2 * depth, offset < -2 * depth
+    if removed.any():
+        difference = lab[:, 2:] - lab[:, :1]
+        # At a raised print edge, the first outside sample can sit in its shadow.
+        matches_outside = (np.linalg.norm(difference, axis=2) <= 10) | (
+            (difference[:, :, 0] >= 0) & (np.linalg.norm(difference[:, :, 1:], axis=2) <= 5)
+        )
+        exterior = (page_like[:, 2:] & matches_outside) | peer[:, 2:]
+        # Thin marks on the leaf can cross a probe. Require a majority of
+        # backing samples on nearly every ray, across the length of the strip.
+        exterior_rays = exterior[removed].sum(axis=1) >= 2
+        if exterior_rays.mean() < .88 or exterior[removed].mean() < .75:
+            return None
+        if own_rim is not None and _is_pale_stock(own_rim) and (
+            np.linalg.norm(lab[removed, 2:] - own_rim, axis=2) <= 12
+        ).mean() >= .65:
+            return None
+    if added.any() and (page_like[:, 2:] | peer[:, 2:])[added].mean() > .12:
+        return None
+    return float(supported.mean())
 
 
 def refine_print_boundary(
@@ -1156,6 +1245,20 @@ def refine_print_boundary(
             if not recovered_any:
                 break
 
+    if (search_radius is None and substrate is not None and substrate.available and not reasons
+            and sum(line is not None for line, _ in fitted) >= 2):
+        reach = min(220, round(.20 * float(sides.min())))
+        for index, (line, _) in enumerate(fitted):
+            if line is not None:
+                continue
+            recovered = _multiscale_print_side(
+                image, proposal[index], proposal[(index + 1) % 4], reach, neighbor_polygons, substrate,
+                estimate_own_rim_lab(image, fitted, proposal, exclude_side=index),
+            )
+            if recovered is not None:
+                fitted[index] = recovered
+                maximum_excursion = max(maximum_excursion, reach)
+
     # Coupled optical-edge ownership check: reject any side that jumped across a
     # narrow album gap onto a neighboring print's edge and refit strictly on this print's side.
     if search_radius is None and (active_peers or (substrate is not None and substrate.available)):
@@ -1202,6 +1305,8 @@ def refine_print_boundary(
                 fitted[index] = None, rejected_info
 
     evidence = {side: result[1] for side, result in zip(("top", "right", "bottom", "left"), fitted)}
+    if any(line is not None and item.get("multiscale_recovery") for line, item in fitted):
+        reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
     if any(line is None for line, _ in fitted):
         reason = "PRINT_BOUNDARY_AMBIGUOUS" if any(item["ambiguous"] for item in evidence.values()) else "PRINT_BOUNDARY_UNSUPPORTED"
         reasons.append(reason)

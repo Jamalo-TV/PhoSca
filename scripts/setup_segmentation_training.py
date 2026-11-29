@@ -139,20 +139,23 @@ def train_workspace_model(args: argparse.Namespace) -> dict:
         str(args.batch),
         "--patience",
         str(args.patience),
-        "--export",
-        str(args.export),
+        "--golden-dir",
+        str(args.golden_dir),
     ]
+    if args.export:
+        command.extend(["--export", str(args.export)])
+    if args.customer_corrections:
+        command.append("--customer-corrections")
     if args.device:
         command.extend(["--device", args.device])
 
     completed = subprocess.run(command, check=False)
     if completed.returncode != 0:
         raise SystemExit(completed.returncode)
-    return {
-        "prepared": prepared,
-        "train_command": command,
-        "export": str(args.export),
-    }
+    result = {"prepared": prepared, "train_command": command}
+    if args.export or not args.customer_corrections:
+        result["export"] = str(args.export or "models/yolov8-seg-album.onnx")
+    return result
 
 
 def bootstrap_workspace(args: argparse.Namespace) -> dict:
@@ -214,7 +217,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--device", default=None)
     parser.add_argument("--patience", type=int, default=25)
-    parser.add_argument("--export", type=Path, default=Path("models/yolov8-seg-album.onnx"))
+    parser.add_argument("--export", type=Path, help="Override the trainer's ONNX destination.")
+    parser.add_argument("--customer-corrections", action="store_true", help="Include opted-in, confirmed customer page edits in training.")
     return parser.parse_args()
 
 

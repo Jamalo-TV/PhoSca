@@ -37,6 +37,7 @@ async def upload_pages(
     album_id: UUID,
     files: list[UploadFile] | None = File(default=None),
     file: list[UploadFile] | None = File(default=None),
+    analyze: bool = True,
     session: AsyncSession = Depends(get_async_session),
     settings: Settings = Depends(get_settings),
     principal: Principal | None = Depends(require_write_principal),
@@ -50,9 +51,11 @@ async def upload_pages(
         settings=settings,
         album_id=album_id,
         files=uploaded_files,
+        analyze=analyze,
         idempotent_retry=request.headers.get("X-Upload-Retry") == "1",
     )
-    _schedule_analysis(response, background_tasks, settings)
+    if analyze:
+        _schedule_analysis(response, background_tasks, settings)
     return response
 
 

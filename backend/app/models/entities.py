@@ -70,6 +70,7 @@ class Album(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(GUID(), primary_key=True, default=uuid4)
     tenant_id: Mapped[UUID | None] = mapped_column(GUID(), ForeignKey("tenants.id", ondelete="RESTRICT"))
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(12), default="album", server_default="album", nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     directory_path: Mapped[str | None] = mapped_column(String(512))
     status: Mapped[AlbumStatus] = mapped_column(
@@ -109,6 +110,7 @@ class Page(Base, TimestampMixin):
     )
     error_message: Mapped[str | None] = mapped_column(Text)
     processing_metadata: Mapped[dict] = mapped_column(JSONType, default=dict, server_default=text("'{}'"), nullable=False)
+    training_edit_consent: Mapped[str | None] = mapped_column(String(32))
 
     album: Mapped[Album] = relationship(back_populates="pages")
     photos: Mapped[list["ExtractedPhoto"]] = relationship(back_populates="page", cascade="all, delete-orphan")
@@ -196,6 +198,8 @@ class Tenant(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(GUID(), primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    training_opt_in: Mapped[bool | None] = mapped_column(Boolean)
+    training_consent_id: Mapped[str | None] = mapped_column(String(32))
 
     albums: Mapped[list[Album]] = relationship(back_populates="tenant")
     api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="tenant", cascade="all, delete-orphan")

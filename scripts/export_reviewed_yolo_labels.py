@@ -241,6 +241,8 @@ def export_album_labels(
                 FROM pages p
                 LEFT JOIN extracted_photos ep ON ep.page_id = p.id
                 WHERE p.album_id = :album_id
+                  AND NOT EXISTS (SELECT 1 FROM albums a JOIN tenants t ON a.tenant_id = t.id
+                                  WHERE a.id = p.album_id AND t.name LIKE 'phosca/local/%')
                 ORDER BY p.created_at ASC, ep.created_at ASC
                 """
                 ),
