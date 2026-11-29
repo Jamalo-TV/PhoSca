@@ -1,0 +1,42 @@
+.ps-opening-mark {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  margin: 3rem auto;
+  place-items: center;
+  border-radius: 9px;
+  background: #c7d9ca;
+  overflow: hidden;
+}
+.ps-opening-mark img {
+  display: block;
+  mask: url("/aperture-dissolve.png") left center / 3200% 100% no-repeat;
+  animation: ps-mark-dissolve 1.4s steps(20, end) infinite alternate;
+}
+@keyframes ps-mark-dissolve {
+  0%, 20% { mask-position: 0% center; }
+  100% { mask-position: 64.516129% center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ps-opening-mark img { animation: none; mask: none; }
+}
+.ps-busy-mark { display: inline-grid; position: relative; flex: none; }
+.ps-loader-sweep {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  color: #57b87e;
+  mask-image: linear-gradient(105deg, transparent 32%, black 45% 55%, transparent 68%);
+  mask-size: 320% 100%;
+  mask-repeat: no-repeat;
+  animation: ps-logo-sweep 1.8s ease-in-out infinite;
+}
+@keyframes ps-logo-sweep {
+  from { mask-position: 100% 0; }
+  85%, to { mask-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ps-loader-sweep { display: none; }
+}
+
+

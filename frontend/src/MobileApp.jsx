@@ -1,3 +1,4 @@
+import { OpeningLoader } from "./TabLoader.jsx";
 import { Camera, Check, ChevronLeft, CircleHelp, CloudOff, Images, ListChecks, RefreshCw, Save, Upload, WandSparkles, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createAlbum, getPhoto, getReviewProgress, getReviewQueue, hasPhotoCrop, listAlbums, listPages, listPhotos, patchBoundingBox, submitReviewEvent, uploadFileChunked, uploadFiles } from "./api.js";
@@ -376,7 +377,7 @@ function BatchGallery({ albums, goHome }) {
     <MobileHeader title="Bilder nach Batch" onBack={goHome} />
     <main className="mobile-content">
       <div className="gallery-heading"><h2>Albumseiten und Fotos</h2></div>
-      {loading && <div className="gallery-empty">Bilder werden geladen …</div>}
+      {loading && <OpeningLoader>Bilder werden geladen …</OpeningLoader>}
       {error && <p role="alert">{error}</p>}
       <div className="batch-gallery">
         {batches.map(({ album, pages, crops }) => <section className="batch-section" key={album.id}>

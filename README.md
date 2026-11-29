@@ -14,7 +14,7 @@ docker compose up --build
 
 Services:
 
-- Frontend dashboard: `http://localhost:5173`
+- Customer workspace: `http://localhost/`
 - Backend API: `http://localhost:8000`
 - Metrics: `http://localhost:8000/metrics`
 - CPU worker queue: decode, geometry, hashing, persistence
@@ -23,12 +23,22 @@ Services:
 
 The backend and worker run as UID `1000`, containers use `no-new-privileges`, and the storage volume is configured with `noexec,nosuid,nodev`.
 
+## Customer workspace
+
+Open PhoSca and enter a username. Returning to the same name opens its albums and scan history. Anyone with that name can open the profile on this local installation. Choose **Open existing local albums** for work created before profiles were introduced.
+
+In **Analyze**, choose images for a quick scan or open a named album. Add the pages in the order you want them and press **Scan**. The scan continues if you leave the screen. **Albums** keeps originals and extracted photos together. **Gallery** groups photos by album and quick scan.
+
+When PhoSca suggests checking a page, inspect its outlines and choose **Looks good**, adjust the corners, or mark a missed photo. Download individual photos, a selection, all extracted photos, or all original pages from the collection. The technical workstation remains at `/studio`.
+
+**Gallery → Enhancer Beta** opens a local photo editor. Choose a photo, compare the restoration at full size, and download a PNG. The selected photo stays in the browser. [Restoration analysis and measured results](docs/GALLERY_ENHANCER.md)
+
 ## Database Migrations
 
-Inside the backend container:
+The Compose backend applies pending migrations before serving requests. To run them manually inside that container:
 
 ```bash
-alembic upgrade head
+python -m alembic upgrade head
 ```
 
 The initial migration creates albums, pages, extracted photos, OCR results, audit logs, indexes, and a PostgreSQL full-text index over OCR text.
@@ -40,9 +50,11 @@ For a lightweight SQLite-backed dev run:
 ```powershell
 $env:DATABASE_URL='sqlite+aiosqlite:///./dev.db'
 $env:REDIS_URL='redis://localhost:6379/0'
+$env:CELERY_TASK_ALWAYS_EAGER='true'
 $env:STORAGE_PATH='C:\Users\gabri\Documents\Projects\PhoSca\storage'
 $env:YOLO_MODEL_PATH=(Join-Path $PWD 'models/yolov8-seg-album.onnx')
 $env:MODEL_MANIFEST_PATH=(Join-Path $PWD 'models/manifest.json')
+python -m alembic upgrade head
 python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 ```
 
@@ -63,7 +75,7 @@ URL. Windows Firewall may ask once for permission on private networks.
 Original mobile captures are stored unchanged below
 `storage/uploads/<album-id>/`. The database keeps the original filename,
 SHA-256 hash and the generated page ID. Derived photos are stored separately.
-Uploads trigger photo detection and extraction automatically. In the photo
+Mobile uploads trigger photo detection and extraction automatically. In the technical photo
 detail, **Ganzer Abzug** keeps the original print border and **Nur Bildmotiv**
 uses the verified inner edge. The preview and download follow the selected
 option. Review the source page when a boundary cannot be verified. Reprocess
@@ -131,6 +143,22 @@ locust -f locustfile.py --host http://localhost:8000
 See `docs/OPERATIONS.md` and `scripts/backup.sh`. Backups include PostgreSQL dumps and storage syncs, encrypted with GPG.
 
 ## Annotation And Regression
+
+### Learning from customer corrections
+
+New personal profiles choose whether to share corrections during sign-up. Existing profiles start with sharing off. Customers can change their choice in **Scan preferences** beside their username. After opting in, they can adjust an outline, mark a missed photo, or remove an extra detection, then confirm the whole page. Both albums and quick scans support this. Each eligible example contains the page image and every confirmed outline. Removing the last false detection and confirming the empty page supplies a background example.
+
+The local Compose installation starts a background trainer. It checks once a minute and starts a batch after **20 distinct pages** have new or changed confirmed outlines. Set `AUTO_TRAIN_MIN_PAGES` in `.env` to change that threshold. The trainer uses the labeled base dataset below and the packaged scanner's training checkpoint when available, with `models/yolo11n-seg.pt` as the fallback. Customer training copies stay in temporary storage.
+
+About one in five corrected pages is reserved for testing. The trainer keeps whole albums together where possible and remembers each original's assignment across runs. It compares the exported candidate with the live scanner on the held-out corrections and the ten labeled reference pages. A match requires 85% overlap with the confirmed photo outline. Promotion requires fewer detection errors overall on the customer test pages, with at least two pages improving and more pages improving than worsening. Missed photos, false detections, duplicates and serious outline errors must each hold steady or decrease on both sets.
+
+After evaluation, the trainer rechecks consent and the confirmed revisions. Turning sharing off or deleting a page excludes it from subsequent batches. Opting back in requires a fresh edit and confirmation. Earlier model runs keep their learned weights. A passing model and its checksum-verified registry are activated together for subsequent scans. The previous model stays available. Aggregate results and candidate weights are under `runs/phosca-segmentation`, with the decision for each run in `comparison.json`. The trainer's latest status is available with `docker compose logs --tail 5 trainer`.
+
+### Owner training dashboard
+
+Open [the owner dashboard](http://localhost/admin) to see confirmed pages toward the next batch, live training stages and epochs, trainer availability, the active model, and the latest eight batch comparisons. Each comparison shows the candidate alongside the scanner active at the start of that run on both held-out corrections and reference pages. The dashboard refreshes every ten seconds while visible. The trainer normally checks new confirmations once a minute.
+
+On a new installation, run `python scripts/setup_owner.py` once on the trusted host after starting Compose. It generates a private key in the current OS account’s PhoSca configuration directory and prints its location. On Windows the file is `%LOCALAPPDATA%\PhoSca\owner-key.txt`. Repeating setup uses the same key. The server stores a hash. Unlocking starts an eight-hour, HTTP-only owner session. **Lock dashboard** revokes that session immediately. Customer usernames and tenant API keys do not grant owner access.
 
 See `docs/SEGMENTATION_STRATEGY.md` for the failure analysis, researched options, and selected segmentation/orientation architecture. The shortest path for YOLO polygon annotations is the workspace under `data/segmentation_training/`:
 

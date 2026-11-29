@@ -1,3 +1,5 @@
+import { Spin } from "./LibraryControls.jsx";
+import { OpeningLoader } from "./TabLoader.jsx";
 import DOMPurify from "dompurify";
 import {
   Aperture,
@@ -7,7 +9,6 @@ import {
   FileImage,
   FolderPlus,
   GalleryHorizontal,
-  Loader2,
   Pencil,
   Play,
   Plus,
@@ -363,7 +364,7 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
         </div>
         <div className="analyzer-actions">
           <button className="primary-button" type="button" disabled={busy || !canExtract} onClick={analyzeInOrder}>
-            {busy ? <Loader2 className="spin-icon" size={16} /> : <Upload size={16} />}
+            {busy ? <Spin size={16} /> : <Upload size={16} />}
             {hasPendingUpload || items.length === 0 ? "Upload & extract" : "Retry extraction"}
           </button>
           <button className="icon-button" type="button" disabled={busy || items.length === 0} onClick={clearRun} title="Clear run">
@@ -418,7 +419,7 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
                 </div>
                 {item.analysisStatus === "analyzing" && (
                   <div className="output-waiting">
-                    <Loader2 className="spin-icon" size={18} />
+                    <Spin />
                     <span>Analyzing</span>
                   </div>
                 )}
@@ -530,9 +531,9 @@ function AlbumList({ albums, selectedAlbumId, pages = [], photos = [], onOpen, o
       <section className="work-surface">
         <div className="section-title">
           <h2>Album List</h2>
-          {loading && <Loader2 className="spin-icon" size={18} />}
+          {loading && albums.length > 0 && <Spin />}
         </div>
-        {albums.length === 0 ? (
+        {loading && albums.length === 0 ? <OpeningLoader>Opening albums…</OpeningLoader> : albums.length === 0 ? (
           <EmptyState label="No albums yet." />
         ) : (
           <div className="album-grid">
@@ -651,7 +652,7 @@ function PageGrid({ albumId, pages, onAnalyze, onUpload, onSelectPage, selectedP
           <div className="toolbar-row">
             {processing && <StatusBadge status="processing" />}
             <button className="icon-button text-button" type="button" disabled={analyzing || pages.every((page) => page.status === "completed")} onClick={onAnalyze}>
-              {analyzing ? <Loader2 className="spin-icon" size={16} /> : <Play size={16} />}
+              {analyzing ? <Spin size={16} /> : <Play size={16} />}
               Extract photos
             </button>
           </div>
@@ -686,7 +687,7 @@ function PageGrid({ albumId, pages, onAnalyze, onUpload, onSelectPage, selectedP
         <div className="stack">
           <input type="file" accept="image/jpeg,image/png" multiple onChange={(event) => setFiles([...event.target.files])} />
           <button className="primary-button" type="button" disabled={!albumId || files.length === 0 || uploading} onClick={uploadSelected}>
-            {uploading ? <Loader2 className="spin-icon" size={16} /> : <Upload size={16} />}
+            {uploading ? <Spin size={16} /> : <Upload size={16} />}
             Upload {files.length || ""}
           </button>
           {message && <p className="run-message">{message}</p>}
@@ -1289,7 +1290,7 @@ function TrainingAnnotationView() {
           <h2>Training Labels</h2>
           <div className="toolbar-row">
             <button className="icon-button" type="button" disabled={!selectedImage || Boolean(busy)} onClick={runAutoDetect} title="Auto detect">
-              {busy === "detecting" ? <Loader2 className="spin-icon" size={16} /> : <RefreshCw size={16} />}
+              {busy === "detecting" ? <Spin size={16} /> : <RefreshCw size={16} />}
             </button>
             <button className="icon-button" type="button" disabled={!selectedImage || Boolean(busy)} onClick={addPolygon} title="Add polygon">
               <FolderPlus size={16} />
@@ -1298,7 +1299,7 @@ function TrainingAnnotationView() {
               <X size={16} />
             </button>
             <button className="primary-button" type="button" disabled={!selectedImage || Boolean(busy)} onClick={saveLabels}>
-              {busy === "saving" ? <Loader2 className="spin-icon" size={16} /> : <Save size={16} />}
+              {busy === "saving" ? <Spin size={16} /> : <Save size={16} />}
               Save
             </button>
           </div>
@@ -1348,7 +1349,7 @@ function TrainingAnnotationView() {
             <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => uploadImages(event.target.files)} />
           </label>
           <button className="icon-button text-button" type="button" disabled={busy === "preparing"} onClick={prepareDataset}>
-            {busy === "preparing" ? <Loader2 className="spin-icon" size={16} /> : <Check size={16} />}
+            {busy === "preparing" ? <Spin size={16} /> : <Check size={16} />}
             Prepare Dataset
           </button>
           <p className="muted-text training-export-help">Prepare Dataset exports saved pages for model training from a terminal.</p>
@@ -1974,7 +1975,7 @@ function GalleryExif({ photoId, onReview }) {
   }, [photoId, variant]);
 
   if (error) return <p role="alert">{error}</p>;
-  if (!detail) return <p className="muted-text" role="status">Loading photo details…</p>;
+  if (!detail) return <OpeningLoader>Loading photo details…</OpeningLoader>;
 
   const exif = reading?.variant === variant ? reading : null;
   const tags = exif?.data?.tags || {};

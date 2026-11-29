@@ -1,6 +1,6 @@
 const jsonHeaders = { "Content-Type": "application/json" };
 
-async function parseResponse(response) {
+export async function parseResponse(response) {
   if (!response.ok) {
     let detail = response.statusText;
     try {
@@ -9,7 +9,9 @@ async function parseResponse(response) {
     } catch {
       detail = response.statusText;
     }
-    throw new Error(detail);
+    const error = new Error(detail);
+    error.status = response.status;
+    throw error;
   }
   if (response.status === 204) return null;
   return response.json();
@@ -108,8 +110,9 @@ export async function addPhotoDetection(pageId, photoId, boundingBox, segmentati
   }));
 }
 
-export async function removePhotoDetection(photoId) {
-  return parseResponse(await fetch(`/api/v1/photos/${photoId}`, { method: "DELETE" }));
+export async function removePhotoDetection(photoId, { incorrectOutline = false } = {}) {
+  const query = incorrectOutline ? "?incorrect_outline=true" : "";
+  return parseResponse(await fetch(`/api/v1/photos/${photoId}${query}`, { method: "DELETE" }));
 }
 
 export async function patchOcr(ocrId, payload) {
@@ -131,10 +134,11 @@ export async function search(q) {
   return parseResponse(await fetch(`/api/v1/search?q=${encodeURIComponent(q)}`));
 }
 
-export async function uploadFiles(albumId, files) {
+export async function uploadFiles(albumId, files, { analyze = true } = {}) {
   const form = new FormData();
   files.forEach((file) => form.append("files", file, file.name));
-  return parseResponse(await fetch(`/api/v1/albums/${albumId}/pages/upload`, { method: "POST", headers: { "X-Upload-Retry": "1" }, body: form }));
+  const query = analyze ? "" : "?analyze=false";
+  return parseResponse(await fetch(`/api/v1/albums/${albumId}/pages/upload${query}`, { method: "POST", headers: { "X-Upload-Retry": "1" }, body: form }));
 }
 
 export async function uploadFileChunked(albumId, file, onProgress) {
