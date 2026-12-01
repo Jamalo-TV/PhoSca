@@ -76,6 +76,76 @@ def _paper_reference(lab: np.ndarray) -> np.ndarray | None:
     return paper if nearby.mean() >= 0.50 else None
 
 
+def _continuous_capture_surface(source: np.ndarray, start: float, end: float, depth: float) -> bool:
+    """Is the proposed top strip part of a longer material edge crossing its free end?"""
+    height, width = source.shape[:2]
+    # Turn right-anchored strips into left-anchored ones. The far side must give
+    # us enough independent evidence about the continuation of the surface.
+    if end >= 0.985:
+        source = source[:, ::-1]
+        start, end = 1 - end, 1 - start
+    if start > 0.015 or not 0.25 <= end <= 0.80:
+        return False
+    # A one-sensor-pixel paper seam can disappear completely in the preview.
+    # Aggregate along the putative short side before looking for narrow lines.
+    native_d = round(depth * height)
+    native_e = round(end * width)
+    band_width = max(3, round(native_d * 0.25))
+    end_pixels = source[native_d // 6:round(0.80 * native_d), native_e - band_width:native_e + band_width]
+    if min(end_pixels.shape[:2]) < 5:
+        return False
+    end_median = np.median(end_pixels, axis=0)
+    if np.max(np.linalg.norm(end_median[2:] - end_median[:-2], axis=1)) >= 7:
+        return False
+    scale = min(1.0, 800 / max(width, height))
+    d = round(depth * height * scale)
+    if d < 6 or 1.6 * depth >= 1:
+        return False
+    band = source[:round(1.6 * depth * height)]
+    dimensions = round(width * scale), round(len(band) * scale)
+    if min(dimensions) < 5:
+        return False
+    preview = cv2.resize(band, dimensions, interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(preview, cv2.COLOR_BGR2LAB).astype(np.float32)
+    e = round(end * lab.shape[1])
+    radius = max(2, round(0.2 * d))
+    if min(e, lab.shape[1] - e) < radius:
+        return False
+    # Compare two cores on either side of the unsupported short edge. A real
+    # panorama often has the same background along its long side, but ends here.
+    core = lab[max(1, d // 6):d // 2]
+    substrate = np.median(core[:, e:], axis=(0, 1))
+    distance = np.linalg.norm(core - substrate, axis=2)
+    if any(np.mean(region <= 15) < 0.90 for region in (distance[:, :e], distance[:, e:])):
+        return False
+    across_end = np.median(core[:, e - radius:e], axis=(0, 1)) - np.median(core[:, e:e + radius], axis=(0, 1))
+    end_profile = np.median(distance[:, e - radius:e + radius], axis=0)
+    if np.linalg.norm(across_end) > 5 or np.max(end_profile) > 15:
+        return False
+    # A grout line or scanner rail can enter from the capture edge. Preserve
+    # isolated image detail and short physical edges that terminate inside it.
+    inside = lab[:round(0.80 * d), :e + radius]
+    distinct = (np.linalg.norm(inside - substrate, axis=2) > 17).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(distinct)
+    if any(y > 0 and area >= max(4, 0.12 * d) for _, y, _, _, area in stats[1:]):
+        return False
+    # A sustained material step must trace the long side of the proposal and
+    # continue at a comparable depth into the unclaimed span.
+    beyond = np.median(lab[round(1.18 * d):], axis=0)
+    step = np.linalg.norm(beyond - np.median(core, axis=0), axis=1)
+    offset = max(1, round(0.08 * d))
+    smooth = cv2.blur(lab, (3, offset))
+    first, last = max(offset, round(0.45 * d)), min(len(lab) - offset, round(1.4 * d))
+    if first >= last:
+        return False
+    edges = np.linalg.norm(smooth[first + offset:last + offset] - smooth[first - offset:last - offset], axis=2)
+    depth_px = first + np.argmax(edges, axis=0)
+    traced = (step >= 12) & (np.max(edges, axis=0) >= 8)
+    supported = traced[:e] & (np.abs(depth_px[:e] - d) <= 0.30 * d)
+    return bool(np.mean(supported) >= 0.75 and np.mean(traced[e:]) >= 0.75
+                and abs(np.median(depth_px[e - radius:e]) - np.median(depth_px[e:e + radius])) <= 0.20 * d)
+
+
 def paper_and_edge_rejection_reasons(
     image: np.ndarray,
     polygons: Sequence[Sequence[dict[str, float]]],
@@ -136,6 +206,23 @@ def paper_and_edge_rejection_reasons(
             and span_x <= 0.25
             and span_y * height >= 3.2 * span_x * width
         )
+        partial = False
+        if source_image is not None and len(polygons) >= 2:
+            if (not frame_bg_horizontal and (y1 <= 0.008 or y2 >= 0.992) and span_y < 0.13
+                    and span_x * width >= 7 * span_y * height):
+                top = y1 <= 0.008
+                frame_bg_horizontal = _continuous_capture_surface(
+                    source_image if top else source_image[::-1], x1, x2, y2 if top else 1 - y1,
+                )
+                partial = frame_bg_horizontal
+            if (not frame_bg_vertical and (x1 <= 0.008 or x2 >= 0.992) and span_x < 0.13
+                    and span_y * height >= 7 * span_x * width):
+                left = x1 <= 0.008
+                transposed = source_image.swapaxes(0, 1)
+                frame_bg_vertical = _continuous_capture_surface(
+                    transposed if left else transposed[::-1], y1, y2, x2 if left else 1 - x1,
+                )
+                partial = partial or frame_bg_vertical
         if (frame_bg_horizontal or frame_bg_vertical) and len(polygons) >= 2:
             has_interior_peer = False
             for peer_idx, peer_poly in enumerate(polygons):
@@ -153,6 +240,19 @@ def paper_and_edge_rejection_reasons(
                 p_aspect = max(pw / ph, ph / pw)
                 if p_aspect > 2.8:
                     continue
+                if partial:
+                    # A nearby portrait at the same corner anchors the page
+                    # side of the seam; a remote peer cannot establish it.
+                    if frame_bg_horizontal:
+                        shares_frame = (x1 <= 0.015 and px1 <= 0.025) or (x2 >= 0.985 and px2 >= 0.975)
+                        gap = py1 - y2 if y1 <= 0.008 else y1 - py2
+                        touches = abs(gap) <= 0.25 * span_y
+                    else:
+                        shares_frame = (y1 <= 0.015 and py1 <= 0.025) or (y2 >= 0.985 and py2 >= 0.975)
+                        gap = px1 - x2 if x1 <= 0.008 else x1 - px2
+                        touches = abs(gap) <= 0.25 * span_x
+                    if not shares_frame or not touches:
+                        continue
                 # Peer lies cleanly on the interior side of the border strip.
                 disjoint = (
                     (frame_bg_horizontal and ((y1 <= 0.015 and py1 >= y2 - 0.02) or (y2 >= 0.985 and py2 <= y1 + 0.02)))

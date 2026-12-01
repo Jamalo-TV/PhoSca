@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 from app.evaluation.cropping import evaluate_page_crops
+from app.pipeline.crop_validation import segmentation_inference_error
 from app.pipeline.enhancement import prepare_for_cutout
 from app.pipeline.image_ops import load_image, sha256_file
 from app.pipeline.protected_regions import detect_protected_regions
@@ -27,9 +28,7 @@ def golden_pages(directory: Path) -> list[TestPage]:
 def _page_errors(settings, original, prepared, protected, truth):
     result = segment_album_page(prepared, settings, source_image=original, protected_regions=protected)
     metadata = result.metadata
-    if (metadata.get("onnx_error") or not metadata.get("output_tensors")
-            or any((metadata.get(key) or {}).get("error") for key in
-                   ("visible_mask_refinement", "source_contour_refinement", "dense_tile_inference", "deskew_inference"))):
+    if segmentation_inference_error(metadata) or not metadata.get("output_tensors"):
         raise ValueError("Detector inference failed during the comparison")
     predictions = []
     for detection in result.detections:

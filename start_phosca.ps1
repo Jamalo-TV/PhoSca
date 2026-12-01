@@ -25,6 +25,7 @@ if (-not (Test-Path (Join-Path $root ".env"))) {
     throw "The project .env file is missing. Copy .env.example to .env and configure it first."
 }
 
+& (Join-Path $root "scripts/set_build_version.ps1")
 docker compose up --build -d
 if ($LASTEXITCODE -ne 0) {
     throw "PhoSca could not be started. Check the Docker output above."

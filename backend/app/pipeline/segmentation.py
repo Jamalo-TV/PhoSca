@@ -22,6 +22,7 @@ from app.pipeline.image_ops import normalized_box_to_pixels, pixel_box_to_normal
 from app.pipeline.mounted_prints import mounted_print_evidence
 from app.pipeline.page_deskew import album_rotation, deskewed_view
 from app.pipeline.print_edges import _is_pale_stock, refine_print_boundary
+from app.pipeline.print_gaps import measured_gap_prints
 from app.pipeline.quality import evaluate_segmentation_geometry
 from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
@@ -1977,6 +1978,45 @@ def _tile_detections_on_page(
     return mapped
 
 
+def _recover_gap_print(
+    prepared: np.ndarray, source: np.ndarray, detections: list[SegmentationDetection],
+    infer: Callable[[np.ndarray], list[SegmentationDetection]], settings: Settings,
+) -> SegmentationDetection | None:
+    if not 4 <= len(detections) <= 10 or any(d.mask.get("source") != "yolo_seg_mask" for d in detections):
+        return None
+    height, width = prepared.shape[:2]
+    extent = np.float32([width - 1, height - 1])
+    polygons = [_detection_polygon(d) * extent for d in detections]
+    for outline, gap in measured_gap_prints(source, polygons):
+        area = cv2.contourArea(outline)
+        if any(cv2.intersectConvexConvex(outline, cv2.convexHull(p))[0] > .04 * area for p in polygons):
+            continue
+        # A whole-page layout is only a search prior. Require the segmentation
+        # model to recognize the independently measured stock in a closer view.
+        padded = gap.mean(axis=0) + 1.6 * (gap - gap.mean(axis=0))
+        left, top = np.maximum(0, np.floor(padded.min(axis=0)).astype(int))
+        right, bottom = np.minimum([width, height], np.ceil(padded.max(axis=0)).astype(int) + 1)
+        roi = prepared[top:bottom, left:right]
+        local_outline = (outline - [left, top]) / (np.array(roi.shape[1::-1]) - 1)
+        matching = [
+            d for d in infer(roi) if d.geometry_valid and d.mask.get("source") == "yolo_seg_mask"
+            and normalized_polygon_overlap(_detection_polygon(d), local_outline).iou >= .65
+        ]
+        # Limit this supplemental path to a single zoom per page.
+        if len(matching) == 1:
+            lower, upper = outline.min(axis=0) / extent, outline.max(axis=0) / extent
+            candidate = _make_detection(
+                box=dict(zip(("x1", "y1", "x2", "y2"), (*lower, *upper), strict=True)),
+                points=outline, confidence=matching[0].confidence,
+                image_width=width, image_height=height, settings=settings,
+                source="gap_print", detector_source="yolo_onnx_gap",
+            )
+            if candidate is not None and candidate.geometry_valid:
+                return replace(candidate, review_reasons=["PHOTO_COUNT_UNCERTAIN"])
+        break
+    return None
+
+
 def _fuse_dense_views(
     views: list[list[SegmentationDetection]], evidence: list[list[dict[str, float]]],
     *, preserve_full_page: bool = False,
@@ -2620,6 +2660,18 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                     metadata["dense_tile_inference"] = tile_metadata | {
                         "runtime_ms": round((perf_counter() - tile_started) * 1000, 2),
                     }
+                if deskew_enabled and not risk_reasons and 4 <= len(detections) <= 10:
+                    try:
+                        gap_print = _recover_gap_print(
+                            image, source if source is not None else image, detections, lambda frame: infer(frame)[0], settings,
+                        )
+                    except Exception as exc:  # A failed zoom must preserve the successful full-page detections.
+                        metadata["gap_inference"] = {"error": str(exc) or type(exc).__name__}
+                    else:
+                        if gap_print is not None:
+                            model_evidence[len(detections)] = _detection_boundary_evidence(gap_print, *inputs)
+                            detections.append(gap_print)
+                            metadata["gap_inference"] = {"selected": 1}
                 del inputs
                 if detections and settings.enable_classical_segmentation_fallback and risk_reasons and not dense_small_prints:
                     fallback = detect_photos_classical(image, max_line_refinement_pixels=line_budget)

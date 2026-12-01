@@ -1,0 +1,12 @@
+**
+!backend/
+!backend/requirements.txt
+!backend/app/
+!backend/app/**
+!alembic.ini
+!alembic/
+!alembic/**
+!scripts/
+!scripts/*.py
+**/__pycache__/
+**/*.pyc

@@ -120,7 +120,7 @@ function TestResults({ run, activeVersion }) {
   </>;
 }
 
-function Results({ batches, scanner, trainer }) {
+function Results({ batches, scanner, trainer, version }) {
   const [selected, setSelected] = useState(null);
   const comparisonHeading = useRef(null);
   const run = batches.find(row => row.run === selected) || batches[0];
@@ -140,9 +140,18 @@ function Results({ batches, scanner, trainer }) {
         <GitCompareArrows aria-hidden="true" /><div><h3>Awaiting the first comparison</h3>
           <p>After a batch finishes, you’ll see how many photos each scanner missed and which model was kept.</p></div></div>}
     </section>
-    <aside className="owner-aside"><section><h2><ScanLine aria-hidden="true" />Active scanner</h2>
+    <aside className="owner-aside"><section><h2>PhoSca version</h2>
+      {version ? <dl className="owner-facts">
+        <div><dt>Crop pipeline</dt><dd><code>{version.pipeline_version || "Unavailable"}</code></dd></div>
+        <div><dt>Build commit</dt><dd><code title={version.git_commit || undefined}>{shortId(version.git_commit)}</code></dd></div>
+        {version.source_modified === true && <div><dt>Build source</dt><dd>Includes local changes</dd></div>}
+        <div><dt>GitHub{version.github_branch && <> {version.github_branch}</>} at build</dt><dd>{version.github_commit && version.github_commit_url
+          ? <a href={version.github_commit_url} title={version.github_commit}><code>{shortId(version.github_commit)}</code></a>
+          : <code title={version.github_commit || undefined}>{shortId(version.github_commit)}</code>}</dd></div>
+      </dl> : <p>Version details unavailable.</p>}
+    </section><section><h2><ScanLine aria-hidden="true" />Active scanner</h2>
       <p className="owner-model">{!scanner.sha256 ? "Model unavailable" : scanner.automatic ? "Trained on corrections" : "Packaged model"}</p>
-      <dl className="owner-facts"><div><dt>Version</dt><dd><code title={scanner.sha256 || undefined}>{shortId(scanner.sha256)}</code></dd></div>
+      <dl className="owner-facts"><div><dt>Model fingerprint</dt><dd><code title={scanner.sha256 || undefined}>{shortId(scanner.sha256)}</code></dd></div>
         <div><dt>Confirmed pages on file</dt><dd>{trainer.confirmed ?? "—"}</dd></div></dl>
       <details className="owner-detail"><summary>When does a model switch?<ChevronDown /></summary>
         <p>The candidate must make fewer detection errors on at least two held-out customer pages, with more pages improving than worsening. It must hold steady or improve on every error measure across both test sets. A tie keeps the active scanner.</p></details>

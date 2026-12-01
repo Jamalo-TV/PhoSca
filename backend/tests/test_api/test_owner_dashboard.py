@@ -12,6 +12,31 @@ from app.database import get_session_factory
 from app.models import ApiKey, ApiRole, Tenant
 
 
+def test_source_export_has_unknown_revisions(tmp_path, monkeypatch):
+    from app import build_version
+
+    # Even an export unpacked inside another repository has no identifiable HEAD.
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(build_version, "__file__", str(tmp_path / "export/backend/app/build_version.py"))
+    for name in ("GIT_COMMIT", "SOURCE_MODIFIED", "GITHUB_COMMIT", "GITHUB_BRANCH", "GITHUB_REPOSITORY"):
+        monkeypatch.delenv(f"PHOSCA_{name}", raising=False)
+    version = build_version.build_version("precise-crops-v30")
+    assert version.pop("pipeline_version") == "precise-crops-v30"
+    assert all(value is None for value in version.values())
+
+
+def test_invalid_image_metadata_cannot_create_a_commit_link(monkeypatch):
+    from app.build_version import build_version
+
+    monkeypatch.setenv("PHOSCA_GIT_COMMIT", "unknown")
+    monkeypatch.setenv("PHOSCA_SOURCE_MODIFIED", "false")
+    monkeypatch.setenv("PHOSCA_GITHUB_COMMIT", "b" * 40)
+    monkeypatch.setenv("PHOSCA_GITHUB_REPOSITORY", "example/../../untrusted")
+    version = build_version("v30")
+    assert version["git_commit"] is None and version["source_modified"] is None
+    assert version["github_commit_url"] is None and version["github_commit"] is None
+
+
 async def test_owner_only_session_and_revocation(client):
     status = OWNER_API + "/training"
     login = OWNER_API + "/session"
@@ -52,6 +77,11 @@ async def test_snapshot_offline_and_legacy_comparison(client, tmp_path, monkeypa
     from app.config import get_settings
     from app.services.trainer_monitor import TrainerMonitor
     monkeypatch.setenv("AUTO_MODEL_DIR", str(tmp_path))
+    monkeypatch.setenv("PHOSCA_GIT_COMMIT", "a" * 40)
+    monkeypatch.setenv("PHOSCA_SOURCE_MODIFIED", "true")
+    monkeypatch.setenv("PHOSCA_GITHUB_REPOSITORY", "example/PhoSca")
+    monkeypatch.setenv("PHOSCA_GITHUB_BRANCH", "main")
+    monkeypatch.setenv("PHOSCA_GITHUB_COMMIT", "b" * 40)
     model = tmp_path.parent / (tmp_path.name + ".onnx")
     model.write_bytes(b"test model")
     monkeypatch.setenv("YOLO_MODEL_PATH", str(model))
@@ -62,6 +92,14 @@ async def test_snapshot_offline_and_legacy_comparison(client, tmp_path, monkeypa
     async def snapshot():
         return (await client.get(OWNER_API + "/training")).json()
     empty = await snapshot()
+    assert empty["version"] == {
+        "pipeline_version": get_settings().pipeline_version,
+        "git_commit": "a" * 40,
+        "source_modified": True,
+        "github_branch": "main",
+        "github_commit": "b" * 40,
+        "github_commit_url": f"https://github.com/example/PhoSca/commit/{'b' * 40}",
+    }
     assert empty["trainer"]["pending"] is None and not empty["trainer"]["online"] and not empty["batches"]
     monitor = TrainerMonitor(tmp_path, 25)
     monitor.update("training", pending=1, confirmed=2, epoch=3, epochs=30)

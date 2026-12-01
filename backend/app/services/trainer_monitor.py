@@ -9,6 +9,7 @@ import time
 
 from pydantic import BaseModel
 
+from app.build_version import build_version
 from app.pipeline.model_registry import artifact_digest
 
 
@@ -112,5 +113,5 @@ def dashboard(settings) -> dict:
         digest = artifact_digest(settings.yolo_model_path)
     except OSError:
         digest = None
-    return {"trainer": trainer, "batches": history,
+    return {"version": build_version(settings.pipeline_version), "trainer": trainer, "batches": history,
             "scanner": {"sha256": digest, "automatic": settings.yolo_model_path.is_relative_to(root)}}

@@ -771,7 +771,7 @@ def main() -> None:
     from app.pipeline.confidence import CALIBRATION_INPUT_SCHEMA, calibrate_confidence
     from app.pipeline.crop_validation import (
         CROP_VALIDATION_SCHEMA, CROP_VALIDATION_UNAVAILABLE, automatic_crop_review_reasons, crop_validation_profile,
-        detector_calibration_profile, geometrically_ready_crop_modes, route_ready_crop_modes_to_review,
+        detector_calibration_profile, geometrically_ready_crop_modes, route_ready_crop_modes_to_review, segmentation_inference_error,
     )
     from app.pipeline.decisions import component_review_reasons, confidence_components
     from app.pipeline.enhancement import prepare_for_cutout
@@ -875,11 +875,10 @@ def main() -> None:
                 detection_metadata = result.metadata
                 page_runtime = _page_runtime(detection_metadata, (perf_counter() - segmentation_started) * 1000.0)
                 page_runtimes.append(page_runtime)
-                if detection_metadata.get("onnx_error"):
-                    raise SystemExit(f"Runtime ONNX error for {record['id']}: {detection_metadata['onnx_error']}")
+                inference_error = segmentation_inference_error(detection_metadata)
+                if inference_error:
+                    raise SystemExit(f"Inference failed on {record['id']}: {inference_error}")
                 refinement = detection_metadata.get("visible_mask_refinement") or {}
-                if refinement.get("error"):
-                    raise SystemExit(f"Visible mask ONNX error for {record['id']}: {refinement['error']}")
                 ownership_unresolved = refinement.get("ownership_unresolved") is True
                 calibration_detector = detector_calibration_profile(settings, segmentation=detection_metadata)
                 if args.calibration_output and not ownership_unresolved and calibration_detector != expected_calibration_detector:

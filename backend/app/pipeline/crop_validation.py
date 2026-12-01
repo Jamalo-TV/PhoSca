@@ -58,6 +58,9 @@ def crop_validation_profile(settings: Settings) -> dict:
         "empty_drawn_frame_rejection": (
             1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
+        "capture_surface_and_gap_detection": (
+            1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
+        ),
         "album_window_detection": (
             1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
@@ -84,15 +87,19 @@ def crop_validation_profile(settings: Settings) -> dict:
 
 def segmentation_matches_crop_profile(settings: Settings, segmentation: dict) -> bool:
     expected = crop_validation_profile(settings)
-    if _inference_failed(segmentation) or segmentation.get("validation_profile") != expected:
+    if segmentation_inference_error(segmentation) or segmentation.get("validation_profile") != expected:
         return False
     return _matches_refinement(expected, segmentation)
 
 
-def _inference_failed(segmentation: dict) -> bool:
-    return bool(segmentation.get("onnx_error") or any(
-        (segmentation.get(stage) or {}).get("error") for stage in ("dense_tile_inference", "deskew_inference")
-    ))
+def segmentation_inference_error(segmentation: dict) -> str | None:
+    if "onnx_error" in segmentation:
+        return f"full-page inference: {segmentation['onnx_error']}"
+    for stage in ("dense_tile_inference", "deskew_inference", "gap_inference", "visible_mask_refinement", "source_contour_refinement"):
+        result = segmentation.get(stage) or {}
+        if "error" in result:
+            return f"{stage}: {result['error']}"
+    return None
 
 
 def _matches_refinement(profile: dict, segmentation: dict) -> bool:
@@ -119,7 +126,7 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
     if refiner is not None and not (refiner["model_sha256"] and refiner["manifest_sha256"]):
         return None
     if segmentation is not None and (
-        _inference_failed(segmentation)
+        segmentation_inference_error(segmentation)
         or (segmentation.get("model_artifact") or {}).get("sha256") != model
         or not _matches_refinement(profile, segmentation)
     ):
@@ -128,7 +135,7 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
         "pipeline_version", "precise_photo_crops", "model_registry_sha256", "visible_mask_refinement", "source_contour_refinement",
         "print_boundary",
         "classical_fallback", "classical_line_pairs", "separated_contrast_prints", "empty_drawn_frame_rejection",
-        "album_window_detection", "dense_tile_inference",
+        "album_window_detection", "dense_tile_inference", "capture_surface_and_gap_detection",
         "deskew_inference", "proposal_threshold",
         "acceptance_threshold", "min_detection_aspect_ratio",
         "max_detection_aspect_ratio", "opencv_version",

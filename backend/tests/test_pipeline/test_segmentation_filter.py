@@ -33,6 +33,48 @@ def test_retains_uniform_neutral_subject_when_paper_color_is_ambiguous():
     assert paper_and_edge_rejection_reasons(page, [_rectangle(0.15, 0.15, 0.55, 0.55)]) == {}
 
 
+def test_shallow_native_strip_rounds_to_valid_gradient_samples():
+    page = np.full((320, 625, 3), 190, dtype=np.uint8)
+    page[:7] = 95
+    proposals = [_rectangle(0, 0, 0.5, 0.0205), _rectangle(0.2, 0.2, 0.5, 0.6)]
+    assert paper_and_edge_rejection_reasons(page, proposals, source_image=page) == {}
+
+
+def test_rejects_partial_table_proposals_only_with_a_continuing_material_edge_and_interior_print():
+    height, width = 400, 720
+    end, depth = 405, 26
+    page = np.full((height, width, 3), 204, dtype=np.uint8)
+    # The leaf has a slightly slanted edge. A dark join splits the table surface.
+    for x in range(width):
+        page[:depth + round(3 * x / width), x] = 119 + x // 130
+    cv2.line(page, (80, 0), (100, depth), (45, 45, 45), 2)
+    page[depth + 1:202, :320] = (80, 122, 164)
+    strip = _rectangle(0, 0, end / (width - 1), depth / (height - 1))
+    print_polygon = _rectangle(0, (depth + 1) / (height - 1), 319 / (width - 1), 201 / (height - 1))
+    polygons = [strip, print_polygon]
+    for _ in range(4):
+        assert paper_and_edge_rejection_reasons(page, polygons, source_image=page) == {0: "capture_background_strip"}
+        assert paper_and_edge_rejection_reasons(page, [polygons[0]], source_image=page) == {}
+        page = np.rot90(page)
+        polygons = [[{"x": pt["y"], "y": 1 - pt["x"]} for pt in polygon] for polygon in polygons]
+
+    # A similarly placed, clipped panorama can have a faint but real end, a
+    # subject against otherwise uniform material, or no continuation off its end.
+    for kind in ("short_edge", "subject", "no_continuation"):
+        control = np.ascontiguousarray(page).copy()
+        if kind == "short_edge":
+            cv2.line(control, (end, 0), (end, depth), (99, 99, 99), 2)
+        elif kind == "subject":
+            cv2.circle(control, (210, 18), 4, (75, 85, 100), -1)
+        else:
+            control[:2 * depth, end:] = 122
+        assert paper_and_edge_rejection_reasons(control, polygons, source_image=control) == {}
+
+    native = cv2.resize(page, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
+    cv2.line(native, (end * 3, 0), (end * 3, depth * 3), (112, 112, 112), 1)
+    assert paper_and_edge_rejection_reasons(page, polygons, source_image=native) == {}
+
+
 def test_retains_pale_sepia_print_against_dark_album_backing():
     row, col = np.indices((600, 800))
     fade = ((row + col) % 25).astype(np.uint8)

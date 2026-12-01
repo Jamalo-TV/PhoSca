@@ -6,11 +6,14 @@ Local-first photo album digitization stack for high-resolution album page ingest
 
 1. Copy `.env.example` to `.env`.
 2. Set `HOST_STORAGE_PATH` to the absolute path of this repository's `storage` directory.
-3. Start the stack:
+3. On Windows, run `./start_phosca.ps1` in PowerShell. The launcher records the build's source revision, builds the images, and opens PhoSca. To run Compose directly from PowerShell, use both commands in the same shell:
 
-```bash
+```powershell
+& ./scripts/set_build_version.ps1
 docker compose up --build
 ```
+
+The owner dashboard shows the pipeline version, the local commit and whether the checkout included changes, and a link to the GitHub default branch's commit at build time. For an offline build, pass `-Offline` to the version script to use the last synchronized branch reference. Builds from source archives and direct Compose builds without version metadata show unavailable revisions.
 
 Services:
 
