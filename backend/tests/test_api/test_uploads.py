@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 from httpx import AsyncClient
 from PIL import Image, ImageDraw
 from sqlalchemy import select
@@ -54,6 +55,54 @@ async def test_upload_accepts_valid_jpeg_and_stores_uuid_filename(client: AsyncC
     assert stored_path.exists()
     assert stored_path.name == f"{page.id}.jpg"
     assert "album-page" not in stored_path.name
+
+
+@pytest.mark.parametrize(("image_format", "filename", "mime"), [
+    ("TIFF", "scan.tif", "image/tiff"),
+    ("HEIF", "scan.heic", "image/heif"),
+    ("AVIF", "scan.avif", "image/avif"),
+    ("WEBP", "scan.webp", "application/octet-stream"),
+    ("GIF", "scan.gif", "image/gif"),
+    ("BMP", "scan.bmp", "image/x-ms-bmp"),
+    ("JPEG2000", "scan.jp2", "image/jp2"),
+    ("PPM", "scan.ppm", "image/x-portable-pixmap"),
+])
+async def test_scan_formats_keep_original_bytes_and_have_browser_previews(client, image_format, filename, mime) -> None:
+    album_id = await create_album(client)
+    source = BytesIO()
+    Image.new("RGB", (32, 36), (45, 70, 120)).save(source, format=image_format)
+    upload = await client.post(f"/api/v1/albums/{album_id}/pages/upload", files={"files": (filename, source.getvalue(), mime)})
+    assert upload.status_code == 201, upload.text
+    page = upload.json()["pages"][0]
+    assert page["filename"] == filename
+    url = f"/api/v1/pages/{page['page_id']}/image"
+    original = await client.get(url)
+    assert original.content == source.getvalue()
+    assert original.headers["content-disposition"].startswith("attachment")
+    for query in ("?preview=true", "?thumbnail=true"):
+        preview = await client.get(url + query)
+        assert preview.status_code == 200, preview.text
+        assert preview.headers["content-type"] == "image/jpeg"
+        with Image.open(BytesIO(preview.content)) as decoded:
+            assert decoded.size == (32, 36)
+
+
+async def test_chunked_upload_accepts_webp_and_rejects_multiframe_tiff(client) -> None:
+    album_id = await create_album(client)
+    url = f"/api/v1/albums/{album_id}/pages/upload/chunk"
+    image = Image.new("RGB", (16, 16), "red")
+    for image_format, suffix, options, expected in (
+        ("WEBP", "webp", {}, 200),
+        ("TIFF", "tif", {"save_all": True, "append_images": [Image.new("RGB", (16, 16), "blue")]}, 400),
+    ):
+        file = BytesIO()
+        image.save(file, format=image_format, **options)
+        data = file.getvalue()
+        response = await client.post(url, headers={
+            "Content-Range": f"bytes 0-{len(data) - 1}/{len(data)}", "X-Filename": f"scan.{suffix}",
+        }, files={"file": ("chunk", data, "application/octet-stream")})
+        assert response.status_code == expected, response.text
+    assert "multi-frame" in response.json()["detail"]
 
 
 async def test_analyze_accepts_uploaded_page_ids_as_json_strings(client: AsyncClient, monkeypatch) -> None:

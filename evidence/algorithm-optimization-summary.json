@@ -1,0 +1,451 @@
+{
+  "baseline_commit": "b49504f6cb0c67bd533158a7ebc279aae6c7931c",
+  "segmentation_weights_sha256": "4d8235880ea1868a0ce6c77fd313522ae979329eed1441385cb2c256e2cf960f",
+  "tests": {
+    "backend_passed": 359,
+    "frontend_restoration_passed": 11,
+    "vite_build": "passed"
+  },
+  "unseen_holdout": {
+    "data_use": "Read-only local evaluation after the candidate was frozen. Both runs used existing weights. No training or calibration used these inputs.",
+    "native_comparison": {
+      "images": 20,
+      "identical_detections": 20,
+      "identical_crops": 20,
+      "median_paired_speedup": 1.2215986054199144,
+      "baseline": {
+        "median_wall_ms": 21229.364999999998,
+        "median_cpu_ms": 33218.75,
+        "peak_rss_mib": 2631.23,
+        "p95_wall_ms": 41803.03040000001
+      },
+      "candidate": {
+        "median_wall_ms": 15638.3795,
+        "median_cpu_ms": 26898.4375,
+        "peak_rss_mib": 2609.83,
+        "p95_wall_ms": 27724.5665
+      },
+      "candidate_faster_pages": 19,
+      "source_sha256": {
+        "baseline": "b1a994fd57a9119e53bf630166f77701975706eae72787d35de2e77891527c8a",
+        "candidate": "df6e599362d339b8d5258e7de9af1664e2498436623df5a54b8a17e8c37c55a2"
+      },
+      "environment": {
+        "platform": "Windows-10-10.0.26300-SP0",
+        "inference_threads": 2,
+        "opencv": "4.10.0",
+        "onnxruntime": "1.23.2"
+      },
+      "raw_report": "runs/algorithm-baseline/holdout-comparison.json"
+    },
+    "draft_detection_at_1280_px_long_edge": {
+      "pages": 20,
+      "expected_prints": 55,
+      "baseline": {
+        "iou_0.50": {
+          "true_positive": 55,
+          "false_positive": 21,
+          "false_negative": 0
+        },
+        "iou_0.85": {
+          "true_positive": 53,
+          "false_positive": 23,
+          "false_negative": 2
+        }
+      },
+      "candidate": {
+        "iou_0.50": {
+          "true_positive": 55,
+          "false_positive": 21,
+          "false_negative": 0
+        },
+        "iou_0.85": {
+          "true_positive": 53,
+          "false_positive": 23,
+          "false_negative": 2
+        }
+      }
+    },
+    "draft_reference_note": "Approximate visible-print quadrilaterals marked from inputs before viewing predictions. They support detection comparisons and do not establish pixel-accurate cropping or album-independent population accuracy."
+  },
+  "native_golden_timing": {
+    "images": 10,
+    "identical_detections": 10,
+    "identical_crops": 10,
+    "median_paired_speedup": 1.3683119668330739,
+    "baseline": {
+      "median_wall_ms": 11324.0285,
+      "median_cpu_ms": 15320.3125,
+      "peak_rss_mib": 1299.32,
+      "p95_wall_ms": 17037.716949999995
+    },
+    "candidate": {
+      "median_wall_ms": 7649.228499999999,
+      "median_cpu_ms": 11789.0625,
+      "peak_rss_mib": 1307.94,
+      "p95_wall_ms": 10528.628599999998
+    },
+    "candidate_faster_pages": 10,
+    "source_sha256": {
+      "baseline": "b1a994fd57a9119e53bf630166f77701975706eae72787d35de2e77891527c8a",
+      "candidate": "df6e599362d339b8d5258e7de9af1664e2498436623df5a54b8a17e8c37c55a2"
+    },
+    "environment": {
+      "platform": "Windows-10-10.0.26300-SP0",
+      "inference_threads": 2,
+      "opencv": "4.10.0",
+      "onnxruntime": "1.23.2"
+    },
+    "raw_report": "runs/algorithm-baseline/golden-comparison.json"
+  },
+  "detection_at_0_85_iou": {
+    "golden": {
+      "baseline": {
+        "pages": 10,
+        "matched": 29,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 10,
+        "matched": 29,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "validation": {
+      "baseline": {
+        "pages": 5,
+        "matched": 15,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 5,
+        "matched": 15,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "locked": {
+      "baseline": {
+        "pages": 16,
+        "matched": 18,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 11,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 12,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 16,
+        "matched": 18,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 11,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 12,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "geometry": {
+      "baseline": {
+        "pages": 16,
+        "matched": 18,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 11,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 12,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 16,
+        "matched": 18,
+        "extras": 0,
+        "misses": 0,
+        "f1": 1.0,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 11,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 12,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "paired-archives": {
+      "baseline": {
+        "pages": 7,
+        "matched": 13,
+        "extras": 9,
+        "misses": 5,
+        "f1": 0.65,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 7,
+        "matched": 13,
+        "extras": 9,
+        "misses": 5,
+        "f1": 0.65,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "archival-blind": {
+      "baseline": {
+        "pages": 34,
+        "matched": 116,
+        "extras": 33,
+        "misses": 23,
+        "f1": 0.8055555555555557,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 34,
+        "matched": 116,
+        "extras": 33,
+        "misses": 23,
+        "f1": 0.8055555555555557,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    },
+    "met": {
+      "baseline": {
+        "pages": 2,
+        "matched": 49,
+        "extras": 2,
+        "misses": 4,
+        "f1": 0.9423076923076923,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      },
+      "candidate": {
+        "pages": 2,
+        "matched": 49,
+        "extras": 2,
+        "misses": 4,
+        "f1": 0.9423076923076923,
+        "mode_results": {
+          "full_print": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          },
+          "image_only": {
+            "recoverable_passes": 0,
+            "obstructed_marked_ready": 0,
+            "failed_ready": 0
+          }
+        }
+      }
+    }
+  },
+  "rounded_stock": {
+    "rounded": {
+      "baseline": {
+        "pages": 32,
+        "recoverable": 20,
+        "passing": 2,
+        "failed_ready": 0,
+        "extra_ready": 0,
+        "obstructed_ready": 0,
+        "pale_motif_cuts_marked_ready": 0
+      },
+      "candidate": {
+        "pages": 32,
+        "recoverable": 20,
+        "passing": 8,
+        "failed_ready": 0,
+        "extra_ready": 0,
+        "obstructed_ready": 0,
+        "pale_motif_cuts_marked_ready": 0
+      }
+    },
+    "rounded-detect": {
+      "baseline": {
+        "pages": 32,
+        "recoverable": 20,
+        "passing": 0,
+        "failed_ready": 5,
+        "extra_ready": 0,
+        "obstructed_ready": 0,
+        "pale_motif_cuts_marked_ready": 3
+      },
+      "candidate": {
+        "pages": 32,
+        "recoverable": 20,
+        "passing": 4,
+        "failed_ready": 2,
+        "extra_ready": 0,
+        "obstructed_ready": 0,
+        "pale_motif_cuts_marked_ready": 0
+      }
+    }
+  },
+  "synthetic_enhancement": {
+    "cases": 7,
+    "pixel_identical": 7
+  },
+  "browser_restoration": {
+    "repetitions": 4,
+    "pixel_identical": 4,
+    "median_ms": {
+      "baseline": 1107.9059,
+      "candidate": 1074.3014
+    }
+  },
+  "orientation_artifact_independent_gate": {
+    "cases": 244,
+    "correct_final": 64,
+    "accepted": 79,
+    "accepted_wrong": 56,
+    "wrong_rotations": 41,
+    "wrongly_rotated_upright": 12,
+    "review": 165
+  },
+  "limits": [
+    "The plan's speed, memory and broad archival-accuracy targets remain unmet.",
+    "Rounded geometry is safer on the tested cases. Two detected rounded items still failed the strict visible-stock match while their image-only crops were geometrically ready.",
+    "The compact orientation candidate failed independent evaluation. Confidence calibration and automatic crop validation still require qualifying artifacts."
+  ]
+}

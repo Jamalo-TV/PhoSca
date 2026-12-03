@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from app.pipeline.enhancement_types import DegradationSignal, normalize_bgr_uint8
+from app.pipeline.quality_assessment import _blockiness
 
 
 @dataclass(frozen=True)
@@ -88,28 +89,6 @@ def _robust_noise(gray: np.ndarray, chroma: np.ndarray) -> tuple[float, float, f
     chroma_noise = float(np.median(chroma_residual[flat]) * 1.4826)
     flat_fraction = float(np.mean(flat))
     return luma_noise, chroma_noise, flat_fraction
-
-
-def _compression_artifacts(gray: np.ndarray) -> float:
-    if gray.shape[0] < 24 or gray.shape[1] < 24:
-        return 0.0
-    gray_f = gray.astype(np.float32)
-    vertical = np.abs(np.diff(gray_f, axis=1))
-    horizontal = np.abs(np.diff(gray_f, axis=0))
-    phase_scores: list[float] = []
-    for phase in range(8):
-        v_boundary = vertical[:, phase::8]
-        h_boundary = horizontal[phase::8, :]
-        if not v_boundary.size or not h_boundary.size:
-            continue
-        v_regular = np.delete(vertical, np.arange(phase, vertical.shape[1], 8), axis=1)
-        h_regular = np.delete(horizontal, np.arange(phase, horizontal.shape[0], 8), axis=0)
-        regular = float(
-            np.mean([v_regular.mean() if v_regular.size else 0.0, h_regular.mean() if h_regular.size else 0.0])
-        )
-        boundary = float(np.mean([v_boundary.mean(), h_boundary.mean()]))
-        phase_scores.append(max(0.0, (boundary - regular) / 18.0))
-    return float(np.clip(max(phase_scores, default=0.0), 0.0, 1.0))
 
 
 def _color_summary(image: np.ndarray, lab: np.ndarray, hsv: np.ndarray) -> dict[str, Any]:
@@ -206,7 +185,7 @@ def analyze_degradation(image: np.ndarray) -> DegradationReport:
     channel_shadow = tuple(float(np.mean(channel <= 2)) for channel in cv2.split(view))
     channel_highlight = tuple(float(np.mean(channel >= 253)) for channel in cv2.split(view))
     luma_noise, chroma_noise, flat_fraction = _robust_noise(gray, lab[:, :, 1:3])
-    compression = _compression_artifacts(gray)
+    compression = _blockiness(gray)
     color = _color_summary(view, lab, hsv)
 
     laplacian_variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())

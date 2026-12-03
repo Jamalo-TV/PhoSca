@@ -4,7 +4,9 @@ from PIL import Image
 
 
 def primary_frame_policy(image: Image.Image) -> str:
-    """Accept one page image, including the SDR base of a JPEG with an HDR gain map."""
+    """Accept one page image, including composite and HDR still images."""
+    if image.format == "PSD":
+        return "merged_layers"
     frames = int(getattr(image, "n_frames", 1))
     if frames == 1:
         return "single_frame"

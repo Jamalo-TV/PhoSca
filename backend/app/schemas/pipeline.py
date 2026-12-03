@@ -80,6 +80,7 @@ class PhotoDetail(PhotoRead):
 
 
 class AlbumStats(BaseModel):
+    order_number: str | None = None
     id: UUID
     name: str
     description: str | None

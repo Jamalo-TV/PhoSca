@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { addPhotoDetection, patchBoundingBox, removePhotoDetection } from "./api.js";
 import { Modal, Notice, Spin } from "./LibraryControls.jsx";
 import { friendlyError, imageDownload, keepPage, pageDownload, pageImage } from "./customerApi.js";
+import { enterpriseError } from "./enterpriseState.js";
 
 const pin = (value) => Math.max(0, Math.min(1, value));
 const rectangle = ({ x1, y1, x2, y2 }) => [{ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 }];
@@ -68,7 +69,7 @@ export function PhotoViewer({ photos, initial, onClose, onEdit }) {
   </Modal>;
 }
 
-export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, onKept }) {
+export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, onKept, inline = false, onLocked, reviewAll, hasNext }) {
   const [selectedId, setSelectedId] = useState(firstPhoto || page.photos.find(p => p.needs_check)?.id || page.photos[0]?.id);
   const [draft, setDraft] = useState(null);
   const [pending, setPending] = useState("");
@@ -82,11 +83,14 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
   const [activeCorner, setActiveCorner] = useState(0);
   const [inspectionPoint, setInspectionPoint] = useState(null);
   const selected = page.photos.find(p => p.id === selectedId) || page.photos[0];
+  const locked = !!draft || !!pending;
+  useLayoutEffect(() => { onLocked?.(locked); }, [onLocked, locked]);
+  const copy = (english, german) => inline ? german : english;
   const canEdit = page.state === "check" || page.state === "ready";
   const canKeep = page.photos.every(photo => photo.image) && canEdit;
-  const items = page.photos.map((photo, i) => ({ id: photo.id, number: i + 1,
+  const items = page.photos.map((photo, i) => ({ id: photo.id, number: photo.number ?? i + 1,
     points: draft?.id === photo.id ? draft.points : outline(photo) }));
-  if (draft?.isNew) items.push({ id: draft.id, number: items.length + 1, points: draft.points });
+  if (draft?.isNew) items.push({ id: draft.id, points: draft.points });
 
   function begin(add) {
     setMessage(""); setError("");
@@ -126,7 +130,7 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
     if (pending) return;
     setPending(action); setMessage(""); setError("");
     try { await operation(); }
-    catch (err) { setError(friendlyError(err)); }
+    catch (err) { setError(inline ? enterpriseError(err) : friendlyError(err)); }
     finally { setPending(""); }
   }
   function save() {
@@ -136,12 +140,13 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
       const mask = { polygon: draft.points, visible_polygon: draft.points, warp_quad: draft.points, source: "manual_quad" };
       if (draft.isNew) await addPhotoDetection(page.id, draft.id, box, mask);
       else await patchBoundingBox(draft.id, box, mask);
-      await refresh(); setSelectedId(draft.id); setDraft(null); setMessage("Photo edges saved.");
+      await refresh(); setSelectedId(draft.id); setDraft(null); setMessage(copy("Photo edges saved.", "Zuschnitt gespeichert."));
     });
   }
   function remove() {
-    if (!window.confirm("Remove this incorrect outline and its extracted photo? Your original page will stay in your library.")) return;
-    perform("remove", async () => { await removePhotoDetection(selected.id, { incorrectOutline: true }); await refresh(); setMessage("Outline removed."); });
+    if (!window.confirm(copy("Remove this incorrect outline and its extracted photo? Your original page will stay in your library.",
+      "Diesen Zuschnitt aus dem Auftrag entfernen?"))) return;
+    perform("remove", async () => { await removePhotoDetection(selected.id, { incorrectOutline: true }); await refresh(); setMessage(copy("Outline removed.", "Zuschnitt entfernt.")); });
   }
   function approve() {
     perform("keep", async () => { await keepPage(collectionId, page); const next = await refresh(); onKept(next); });
@@ -149,13 +154,11 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
   function close() {
     if (!draft || window.confirm("Discard the unsaved edge changes?")) onClose();
   }
-  return <Modal title={page.name} wide onClose={close} busy={!!pending}>
-    <div className="ps-check-layout">
-      <div className="ps-paper-stage">
-        {imageFailed && <Notice error>This original image could not be opened.</Notice>}
+  const source = <div className="ps-paper-stage">
+        {imageFailed && <Notice error>{copy("This original image could not be opened.", "Der Originalscan konnte nicht geöffnet werden.")}</Notice>}
         <div ref={sheet} className="ps-sheet" style={{ "--ratio": ratio || 1, visibility: ratio ? "visible" : "hidden" }}
           onPointerMove={inspect} onPointerDown={inspect} onPointerLeave={() => setInspectionPoint(null)}>
-          <img ref={imageRef} src={pageImage(page.id)} alt={`Uploaded page, ${page.name}`} draggable={false}
+          <img ref={imageRef} src={pageImage(page.id)} alt={copy(`Uploaded page, ${page.name}`, `Originalscan ${page.name}`)} draggable={false}
             onLoad={e => setRatio(e.target.naturalWidth / e.target.naturalHeight)} onError={() => setImageFailed(true)} />
           {canEdit && <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
             {items.map(item => <polygon key={item.id} className={item.id === (draft?.id || selected?.id) ? "active" : ""}
@@ -164,37 +167,60 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
           </svg>}
           {canEdit && !draft && items.map(item => <button key={item.id} className={`ps-photo-number ${item.id === selected?.id ? "current" : ""}`}
             style={{ left: `${item.points.reduce((sum, p) => sum + p.x, 0) * 25}%`, top: `${item.points.reduce((sum, p) => sum + p.y, 0) * 25}%` }}
-            aria-label={`Select photo ${item.number}`} onClick={() => setSelectedId(item.id)}>{item.number}</button>)}
-          {draft?.points.map((p, i) => <button key={i} className="ps-corner" disabled={!!pending} aria-label={`Move corner ${i + 1}`}
+            disabled={!!pending} aria-label={copy(`Select photo ${item.number}`, `Foto ${item.number} auswählen`)}
+            onClick={() => setSelectedId(item.id)}>{item.number}</button>)}
+          {draft?.points.map((p, i) => <button key={i} className="ps-corner" disabled={!!pending} aria-label={copy(`Move corner ${i + 1}`, `Ecke ${i + 1} verschieben`)}
+            autoFocus={inline && i === 0}
             style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }} onKeyDown={e => nudge(e, i)}
             onFocus={() => focusCorner(i)} onPointerEnter={() => focusCorner(i)}
             onPointerDown={e => { focusCorner(i); e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={e => drag(e, i)}
             onPointerUp={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }}>{i + 1}</button>)}
         </div>
         {draft && lensEnabled && ratio && <PageLens imageRef={imageRef} point={inspectionPoint || draft.points[activeCorner]} />}
-      </div>
-      <aside className="ps-check-tools">
-        <h3>{draft ? (draft.isNew ? "Mark a photo" : "Adjust the edges") : page.state === "check" ? "Check this page" : canEdit ? "Photos on this page" : "Original page"}</h3>
-        <p>{draft ? "Move the four corners to the edges of the photo. You can drag them or use the arrow keys." :
+      </div>;
+  const tools = <div className="ps-check-tools">
+        {!inline && <h3>{draft ? (draft.isNew ? "Mark a photo" : "Adjust the edges") : page.state === "check" ? "Check this page" : canEdit ? "Photos on this page" : "Original page"}</h3>}
+        {(!inline || draft || page.state === "check") && <p>{draft ? copy("Move the four corners to the edges of the photo. You can drag them or use the arrow keys.", "Ziehe die vier Ecken oder verschiebe sie mit den Pfeiltasten.") :
+          inline ? page.edits_to_confirm ? "Prüfe alle Zuschnitte dieser Seite und gib sie anschließend frei." :
+            page.reason || "Prüfe, ob alle Fotos erfasst sind und die Rahmen an den Fotokanten liegen." :
           page.edits_to_confirm && canKeep ? "Check that every photo has an outline and each outline follows its edges. Then confirm the page below." :
-          page.reason || (canEdit ? "You can adjust an outline or mark a photo we missed." : "This is the image you uploaded.")}</p>
+          page.reason || (canEdit ? "You can adjust an outline or mark a photo we missed." : "This is the image you uploaded.")}</p>}
         {canEdit && !draft && <>
-          {selected && <><label className="ps-field">Selected photo<select value={selected.id} onChange={e => { setSelectedId(e.target.value); setMessage(""); }}>
-            {page.photos.map((p, i) => <option key={p.id} value={p.id}>Photo {i + 1}{!p.image ? " · adjust edges" : p.needs_check && page.state === "check" ? " · check edges" : ""}</option>)}</select></label>
-            <button className="ps-btn" disabled={!!pending || !ratio} onClick={() => begin(false)}><Crop />Adjust edges</button>
-            <button className="ps-link" onClick={remove} disabled={!!pending}><Trash2 />Remove wrong outline</button></>}
-          <button className="ps-btn" disabled={!!pending || !ratio} onClick={() => begin(true)}><Plus />Mark a missed photo</button>
+          {selected && <>{!inline && <label className="ps-field">Selected photo<select value={selected.id} onChange={e => { setSelectedId(e.target.value); setMessage(""); }}>
+            {page.photos.map((p, i) => <option key={p.id} value={p.id}>Photo {i + 1}{!p.image ? " · adjust edges" : p.needs_check && page.state === "check" ? " · check edges" : ""}</option>)}</select></label>}
+            <button className="ps-btn" disabled={!!pending || !ratio} onClick={() => begin(false)}><Crop />{copy("Adjust edges", "Zuschnitt korrigieren")}</button>
+            <button className="ps-link" onClick={remove} disabled={!!pending}><Trash2 />{copy("Remove wrong outline", "Zuschnitt entfernen")}</button></>}
+          <button className="ps-btn" disabled={!!pending || !ratio} onClick={() => begin(true)}><Plus />{copy("Mark a missed photo", "Foto markieren")}</button>
         </>}
         {draft && <><label className="ps-switch"><input type="checkbox" checked={lensEnabled}
-          onChange={e => setLensEnabled(e.target.checked)} />Magnifying lens (3×)</label>
-          <button className="ps-link" disabled={!!pending} onClick={() => { setDraft(null); setError(""); }}>Cancel edit</button></>}
-      </aside>
-    </div>
+          onChange={e => setLensEnabled(e.target.checked)} />{copy("Magnifying lens (3×)", "Lupe (3×)")}</label>
+          <button className="ps-link" disabled={!!pending} onClick={() => { setDraft(null); setError(""); }}>{copy("Cancel edit", "Bearbeitung abbrechen")}</button></>}
+      </div>;
+  const action = draft ? <button className="ps-btn ps-primary" disabled={!!pending || !ratio} onClick={save}>{pending ? <Spin /> : <Save />}
+    {pending ? copy("Saving photo…", "Wird gespeichert…") : copy("Save edges", "Zuschnitt speichern")}</button> :
+    page.state === "check" || (canEdit && (page.edits_to_confirm || reviewAll)) ? <button className="ps-btn ps-primary" disabled={!canKeep || !!pending || !ratio}
+      onClick={approve}>{pending ? <Spin /> : <Check />}{page.photos.length ? copy(page.edits_to_confirm ? "Confirm whole page" : "Looks good", hasNext ? "Freigeben und weiter" : "Seite freigeben") :
+        copy("Keep page without photos", "Seite ohne Fotos bestätigen")}</button> : null;
+  if (inline) return <div className="pp-split">
+    <section className="pp-pane" aria-labelledby="pp-source"><header><h2 id="pp-source">Originalscan</h2><small title={page.name}>Seite {page.number} · {page.name}</small></header>{source}</section>
+    <section className="pp-pane" aria-labelledby="pp-result"><header><h2 id="pp-result">Zuschnitte</h2><small>{page.photos.length} {page.photos.length === 1 ? "Foto" : "Fotos"}</small></header>
+      <div className="pp-result">
+        {selected?.image ? <img key={`${selected.id}-${page.revision}`} src={selected.image} alt={`Zuschnitt von Foto ${selected.number}`} /> :
+          <p>{selected ? "Korrigiere den Rahmen, um den Zuschnitt zu sehen." : "Für diese Seite liegen noch keine Zuschnitte vor."}</p>}
+      </div>
+      {!!page.photos.length && <div className="pp-photo-strip" role="group" aria-label="Fotos dieser Seite">{page.photos.map(photo =>
+        <button key={photo.id} type="button" disabled={locked} aria-pressed={selected?.id === photo.id}
+          onClick={() => { setSelectedId(photo.id); setMessage(""); }}><span>Foto {photo.number}</span>
+          {page.state === "check" && photo.needs_check && <small>Prüfen</small>}</button>)}</div>}
+      {tools}
+      <Notice error>{error}</Notice><Notice>{message}</Notice>
+      {action && <div className="pp-editor-action">{action}</div>}
+    </section>
+  </div>;
+  return <Modal title={page.name} wide onClose={close} busy={!!pending}>
+    <div className="ps-check-layout">{source}{tools}</div>
     <Notice error>{error}</Notice><Notice>{message}</Notice>
     <div className="ps-dialog-foot"><a className="ps-btn" href={pageDownload(page.id)} download><Download />Original page</a>
-      {draft ? <button className="ps-btn ps-primary" disabled={!!pending || !ratio} onClick={save}>{pending ? <Spin /> : <Save />}{pending ? "Saving photo…" : "Save edges"}</button> :
-        page.state === "check" || (canEdit && page.edits_to_confirm) ? <button className="ps-btn ps-primary" disabled={!canKeep || !!pending || !ratio} onClick={approve}>{pending ? <Spin /> : <Check />}
-          {page.photos.length ? (page.edits_to_confirm ? "Confirm whole page" : "Looks good") : "Keep page without photos"}</button> :
-        <button className="ps-btn ps-primary" disabled={!!pending} onClick={close}>Done</button>}</div>
+      {action || <button className="ps-btn ps-primary" disabled={!!pending} onClick={close}>Done</button>}</div>
   </Modal>;
 }

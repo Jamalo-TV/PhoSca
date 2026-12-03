@@ -1181,10 +1181,19 @@ def _model_set_risk_reasons(
 ) -> list[str]:
     if not detections:
         return ["MODEL_SET_EMPTY"]
+    confident_set = any(
+        detection.geometry_valid and detection.mask.get("source") == "yolo_seg_mask"
+        and detection.confidence > min(0.98, float(settings.yolo_confidence_threshold) + 0.05)
+        and evidence[index]["score"] >= 0.42
+        for index, detection in enumerate(detections)
+    )
     reasons: list[str] = []
     for index, detection in enumerate(detections):
         source = str((detection.mask or {}).get("source", ""))
         area_ratio = _score_value(detection, "area_ratio", _normalized_box_area(detection.bounding_box))
+        if (confident_set and settings.enable_precise_photo_crops and detection.confidence < 0.42
+                and evidence[index]["score"] < 0.42 and area_ratio < _CLASSICAL_MIN_AREA_RATIO):
+            continue
         if not detection.geometry_valid:
             reasons.append(f"MODEL_GEOMETRY_INVALID:{index}")
         if source != "yolo_seg_mask":
@@ -1907,9 +1916,15 @@ def _parse_simple_box_outputs(
         has_masks = proto is not None and columns >= 5 + mask_channels
         uses_centers = has_masks or columns > 7
         score_end = columns - mask_channels if has_masks else columns
-        confidences = np.max(array[:, 4:score_end], axis=1) if uses_centers else array[:, 4]
+        class_scores = array[:, 4:score_end] if uses_centers else array[:, 4:5]
+        class_ids = np.argmax(class_scores, axis=1)
+        confidences = class_scores[np.arange(len(array)), class_ids]
         normalize = _normalize_cxcywh if uses_centers else _normalize_xyxy
-        for index in np.flatnonzero(confidences >= proposal_threshold):
+        # Registered segmentation models reserve class 0 for photographs.
+        accepted = confidences >= proposal_threshold
+        if has_masks:
+            accepted &= class_ids == 0
+        for index in np.flatnonzero(accepted):
             row = array[index]
             normalized_boxes = normalize(*map(float, row[:4]), transform=transform, native=native)
             if normalized_boxes is None:
@@ -1949,7 +1964,7 @@ def _parse_simple_box_outputs(
 
 def _tile_detections_on_page(
     detections: list[SegmentationDetection], bounds: tuple[int, int, int, int],
-    width: int, height: int,
+    width: int, height: int, *, min_confidence: float = .60,
 ) -> list[SegmentationDetection]:
     left, top, right, bottom = bounds
     scale = np.array([right - left - 1, bottom - top - 1])
@@ -1957,7 +1972,7 @@ def _tile_detections_on_page(
     clearance = max(3, round(.015 * min(width, height)))
     mapped = []
     for detection in detections:
-        if detection.mask.get("source") != "yolo_seg_mask" or detection.confidence < .60 or not detection.geometry_valid:
+        if detection.mask.get("source") != "yolo_seg_mask" or detection.confidence < min_confidence or not detection.geometry_valid:
             continue
         points = _detection_polygon(detection) * scale
         lower, upper = points.min(axis=0), points.max(axis=0)
@@ -2058,6 +2073,8 @@ def _fuse_dense_views(
 
     selected = []
     for index in ranking:
+        if view_ids[index] and detections[index].confidence < .60 and len(agreements[index] - {0}) < 2:
+            continue
         if any(duplicate(index, kept) for kept in selected):
             continue
         selected.append(index)
@@ -2067,20 +2084,30 @@ def _fuse_dense_views(
 def _recover_dense_prints(
     image: np.ndarray, detections: list[SegmentationDetection], model_evidence: dict[int, dict[str, float]],
     infer: Callable[[np.ndarray], list[SegmentationDetection]],
-    inputs: tuple[np.ndarray, tuple[np.ndarray, float], np.ndarray],
+    inputs: tuple[np.ndarray, tuple[np.ndarray, float], np.ndarray], *, model_size: tuple[int, int] | None = None,
 ) -> tuple[list[SegmentationDetection], dict[int, dict[str, float]], dict]:
     height, width = image.shape[:2]
-    tile_width, tile_height = round(.70 * width), round(.70 * height)
+    grid = 2
+    if model_size is not None:
+        predicted_size = np.median([min(
+            (item.bounding_box["x2"] - item.bounding_box["x1"]) * model_size[0],
+            (item.bounding_box["y2"] - item.bounding_box["y1"]) * model_size[1],
+        ) for item in detections]) / .70
+        if predicted_size < 140:
+            grid = 3
+    side_fraction = .70 if grid == 2 else .52
+    tile_width, tile_height = round(side_fraction * width), round(side_fraction * height)
     views = [detections]
-    for top in (0, height - tile_height):
-        for left in (0, width - tile_width):
+    for top in np.linspace(0, height - tile_height, grid).round().astype(int):
+        for left in np.linspace(0, width - tile_width, grid).round().astype(int):
             right, bottom = left + tile_width, top + tile_height
             views.append(_tile_detections_on_page(
                 infer(image[top:bottom, left:right]), (left, top, right, bottom), width, height,
+                min_confidence=.45 if grid == 3 else .60,
             ))
     tile_proposals = sum(len(view) for view in views[1:])
     if not tile_proposals:
-        return detections, model_evidence, {"tiles": 4, "proposals": tile_proposals, "selected": 0}
+        return detections, model_evidence, {"tiles": grid ** 2, "proposals": tile_proposals, "selected": 0}
     evidence = [[model_evidence[index] for index in range(len(detections))]] + [
         [_detection_boundary_evidence(detection, *inputs) for detection in view] for view in views[1:]
     ]
@@ -2088,7 +2115,7 @@ def _recover_dense_prints(
     winners = _fuse_dense_views(views, evidence, preserve_full_page=tile_proposals < len(detections))
     selected = [item for item, _ in winners]
     selected_evidence = {index: evidence for index, (_, evidence) in enumerate(winners)}
-    return selected, selected_evidence, {"tiles": 4, "proposals": tile_proposals, "selected": sum(
+    return selected, selected_evidence, {"tiles": grid ** 2, "proposals": tile_proposals, "selected": sum(
         item.mask.get("detector_source") == "yolo_onnx_tiled" for item in selected
     )}
 
@@ -2167,6 +2194,13 @@ def refine_album_page_result(
     mount_polygons = [_normalized_polygon(order_quad_cyclic(quad), 1, 1) for quad in quads]
     paper_rejections = paper_and_edge_rejection_reasons(image, polygons + mount_polygons, source_image=source_image)
     rejected = {index: reason for index, reason in paper_rejections.items() if index < len(polygons)} | mount_rejections
+    if source_image is not None and any(
+        item.confidence >= .75 and item.geometry_valid and item.mask.get("source") == "yolo_seg_mask"
+        for item in result.detections
+    ):
+        for index, item in enumerate(result.detections):
+            if index not in rejected and item.confidence < .55 and _plain_capture_backing(source_image, item.bounding_box):
+                rejected[index] = "plain_capture_backing"
 
     height, width = image.shape[:2]
     detections = [detection for index, detection in enumerate(result.detections) if index not in rejected]
@@ -2192,9 +2226,15 @@ def refine_album_page_result(
             )
         )
     containers = _page_containers(detections, image)
-    if not rejected and not quads and not containers:
+    nested = _concentric_mounted_prints(source_image, detections, containers) if source_image is not None else {}
+    inner_indices = {child for child, _ in nested.values()}
+    if not rejected and not quads and not containers and not nested:
         return result
-    detections = [detection for index, detection in enumerate(detections) if index not in containers]
+    detections = [
+        replace(detection, mask=detection.mask | {"candidate_motif_polygon": nested[index][1]})
+        if index in nested else detection
+        for index, detection in enumerate(detections) if index not in containers and index not in inner_indices
+    ]
     detections.sort(key=lambda detection: (detection.bounding_box["y1"], detection.bounding_box["x1"]))
     replacement_count = sum(len(polygons) + offset not in paper_rejections for offset in range(len(quads)))
     metadata = {
@@ -2202,8 +2242,71 @@ def refine_album_page_result(
         "mount_replacements": replacement_count,
         "page_proposal_rejections": rejected,
         "container_rejections": len(containers),
+        "concentric_mount_rejections": len(inner_indices),
     }
     return SegmentationResult(detections=detections, metadata=metadata)
+
+
+def _plain_capture_backing(image: np.ndarray, box: dict[str, float]) -> bool:
+    """Require uniform capture-edge material to continue through both short ends."""
+    if box["y1"] <= .006 or box["y2"] >= .994:
+        image = image.swapaxes(0, 1)
+        left, top, right, bottom = (box[key] for key in ("y1", "x1", "y2", "x2"))
+    else:
+        left, top, right, bottom = (box[key] for key in ("x1", "y1", "x2", "y2"))
+    height, width = image.shape[:2]
+    if not (left <= .006 or right >= .994) or not .08 <= right - left <= .22 or not .20 <= bottom - top <= .8:
+        return False
+    x, y, x2, y2 = normalized_box_to_pixels({"x1": left, "x2": right, "y1": top, "y2": bottom}, width, height)
+    w, h = x2 - x, y2 - y
+    inset = max(2, round(w * .06))
+    end = max(4, round(h * .08))
+    if w <= 2 * inset or y < end or y + h + end > height:
+        return False
+    patch = image[y - end:y + h + end, x + inset:x + w - inset]
+    return bool(np.max(patch.max(axis=(0, 1)) - patch.min(axis=(0, 1))) <= 5)
+
+
+def _concentric_mounted_prints(
+    image: np.ndarray, detections: list[SegmentationDetection], rejected: set[int],
+) -> dict[int, tuple[int, list[dict[str, float]]]]:
+    from app.pipeline.print_edges import _backing_color, _stock_ring, continuous_motif_rim
+
+    polygons = [_detection_polygon(item) for item in detections]
+    areas = [float(cv2.contourArea(polygon)) for polygon in polygons]
+    height, width = image.shape[:2]
+    matches = {}
+    used = set(rejected)
+    for index in sorted(range(len(detections)), key=areas.__getitem__, reverse=True):
+        if index in used:
+            continue
+        outer = polygons[index]
+        children = []
+        for child, inner in enumerate(polygons):
+            if child in used or not .32 * areas[index] <= areas[child] <= .85 * areas[index] or child == index:
+                continue
+            if np.any(inner.min(axis=0) < outer.min(axis=0)) or np.any(inner.max(axis=0) > outer.max(axis=0)):
+                continue
+            if normalized_polygon_overlap(inner, outer).first_containment >= .92:
+                children.append(child)
+        if len(children) != 1:
+            continue
+        child = children[0]
+        try:
+            outer_quad, _ = quad_from_polygon(normalized_vertices_to_pixels(outer, width, height))
+            inner_quad, _ = quad_from_polygon(normalized_vertices_to_pixels(polygons[child], width, height))
+            outline, _, outer_reasons = refine_print_boundary(image, outer_quad, search_radius=12)
+            motif, _, inner_reasons = refine_print_boundary(image, inner_quad, search_radius=8)
+        except (ValueError, cv2.error):
+            continue
+        if outline is None or motif is None or outer_reasons or inner_reasons:
+            continue
+        if (not all(cv2.pointPolygonTest(outline, tuple(map(float, point)), True) > 4 for point in motif)
+                or not _stock_ring(image, outline, _backing_color(image)) or not continuous_motif_rim(image, motif)):
+            continue
+        matches[index] = (child, _normalized_polygon(motif, width, height))
+        used.update((index, child))
+    return matches
 
 
 def _page_containers(detections: list[SegmentationDetection], image: np.ndarray) -> set[int]:
@@ -2436,7 +2539,7 @@ def _shared_source_growth(
 def _refine_source_contours(
     image: np.ndarray, result: SegmentationResult, settings: Settings, protected_regions: list[dict] | None,
 ) -> SegmentationResult:
-    from app.pipeline.edge_ownership import estimate_page_substrate
+    from app.pipeline.edge_ownership import cache_peer_optical_edges, estimate_page_substrate
     from app.pipeline.perspective import apply_refined_visibility, measure_detected_visibility
     from app.pipeline.protected_regions import detect_protected_regions
 
@@ -2447,17 +2550,18 @@ def _refine_source_contours(
     originals = [normalized_vertices_to_pixels(_detection_polygon(item), width, height) for item in result.detections]
     substrate = estimate_page_substrate(image, originals) if originals else None
     candidates = {}
-    for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
-        if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
-            continue
-        measured = measure_detected_visibility(
-            image, item.mask, own, [other for i, other in enumerate(originals) if i != index], regions,
-            geometry_valid=item.geometry_valid, protect_regions=settings.enable_protected_region_guard,
-            enable_classical_retry=settings.enable_classical_segmentation_fallback,
-            page_substrate=substrate,
-        )
-        if measured is not None:
-            candidates[index] = measured
+    with cache_peer_optical_edges(image, substrate):
+        for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
+            if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
+                continue
+            measured = measure_detected_visibility(
+                image, item.mask, own, [other for i, other in enumerate(originals) if i != index], regions,
+                geometry_valid=item.geometry_valid, protect_regions=settings.enable_protected_region_guard,
+                enable_classical_retry=settings.enable_classical_segmentation_fallback,
+                page_substrate=substrate,
+            )
+            if measured is not None:
+                candidates[index] = measured
     conflicts = set()
     for (i, (first, _)), (j, (second, _)) in combinations(candidates.items(), 2):
         if _shared_source_growth(originals[i], first, originals[j], second):
@@ -2651,6 +2755,7 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                     try:
                         recovered, recovered_evidence, tile_metadata = _recover_dense_prints(
                             image, detections, model_evidence, lambda frame: infer(frame)[0], inputs,
+                            model_size=(target_width, target_height),
                         )
                     except Exception as exc:  # Preserve full-page proposals if a tile cannot be processed.
                         tile_metadata = {"error": str(exc)}

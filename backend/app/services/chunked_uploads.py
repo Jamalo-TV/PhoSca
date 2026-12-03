@@ -1,4 +1,5 @@
 import re
+from asyncio import to_thread
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.schemas.pages import PageUploadResponse
 from app.services.uploads import save_validated_page_uploads
-from app.utils.file_security import ALLOWED_MIME_TYPES, ValidatedUpload, detect_mime_type, inspect_image_content, validate_original_filename
+from app.utils.file_security import validate_image_upload, validate_original_filename
 
 
 CONTENT_RANGE_PATTERN = re.compile(r"^bytes (?P<start>\d+)-(?P<end>\d+)/(?P<total>\d+)$")
@@ -71,11 +72,9 @@ async def receive_upload_chunk(
     if len(content) != total:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assembled upload size mismatch.")
 
-    detected_mime_type = detect_mime_type(content)
-    if detected_mime_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only JPEG and PNG uploads are allowed.")
-    decode_metadata = inspect_image_content(
-        content,
+    validated = await to_thread(
+        validate_image_upload,
+        content, safe_filename,
         max_image_pixels=settings.max_image_pixels,
         max_image_frames=settings.max_image_frames,
     )
@@ -84,14 +83,6 @@ async def receive_upload_chunk(
         session=session,
         settings=settings,
         album_id=album_id,
-        validated_uploads=[
-            ValidatedUpload(
-                original_filename=safe_filename,
-                content=content,
-                mime_type=detected_mime_type,
-                extension=ALLOWED_MIME_TYPES[detected_mime_type],
-                decode_metadata=decode_metadata,
-            )
-        ],
+        validated_uploads=[validated],
         idempotent_retry=idempotent_retry,
     )

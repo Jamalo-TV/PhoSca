@@ -71,8 +71,11 @@ class Album(Base, TimestampMixin):
     tenant_id: Mapped[UUID | None] = mapped_column(GUID(), ForeignKey("tenants.id", ondelete="RESTRICT"))
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(String(12), default="album", server_default="album", nullable=False)
+    order_number: Mapped[str | None] = mapped_column(String(12), index=True, unique=True)
     description: Mapped[str | None] = mapped_column(Text)
     directory_path: Mapped[str | None] = mapped_column(String(512))
+    output_directory: Mapped[str | None] = mapped_column(String(512))
+    auto_scan: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     status: Mapped[AlbumStatus] = mapped_column(
         enum_column(AlbumStatus, "album_status"),
         default=AlbumStatus.pending,

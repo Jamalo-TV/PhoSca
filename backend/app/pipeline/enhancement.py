@@ -42,7 +42,7 @@ def _array_sha256(image: np.ndarray) -> str:
     digest = hashlib.sha256()
     digest.update(str(image.dtype).encode("ascii"))
     digest.update(np.asarray(image.shape, dtype=np.int64).tobytes())
-    digest.update(np.ascontiguousarray(image).tobytes())
+    digest.update(np.ascontiguousarray(image))
     return digest.hexdigest()
 
 
@@ -248,11 +248,20 @@ def conservative_enhance_photo(
     config = get_enhancement_config(preset, recommended_preset=report.recommended_preset)
     plan = plan_conservative_enhancement(report, config)
     assessor = QualityAssessor()
+    source_quality = working_quality = assessor.assess(source)
     working = source.copy()
     step_metadata: list[dict] = []
 
     for operation in plan.operations:
         if operation.name == "edge_texture_aware_denoise":
+            if working_quality.noise_level < 0.10:
+                # Even zero residual noise cannot clear the acceptance gate.
+                step_metadata.append({
+                    "name": operation.name, "applied": False, "quality_gate": "skipped",
+                    "reason": "target_noise_not_improved", "params": operation.params,
+                    "evidence": {"input_noise_level": working_quality.noise_level},
+                })
+                continue
             candidate, details = _edge_texture_aware_denoise(working, report, float(operation.params["strength"]))
         elif operation.name == "neutral_white_balance":
             candidate, details = apply_color_corrections(working, report, config)
@@ -271,7 +280,7 @@ def conservative_enhance_photo(
             )
             continue
 
-        delta = assessor.compare(working, candidate)
+        delta = assessor.compare(working, candidate, before_report=working_quality)
         accepted, reason = _operation_accepted(operation.name, delta, working, candidate)
         step_metadata.append(
             {
@@ -286,13 +295,15 @@ def conservative_enhance_photo(
         )
         if accepted:
             working = candidate
+            working_quality = delta.after
 
-    final_delta = assessor.compare(source, working)
+    final_delta = assessor.compare(source, working, before_report=source_quality, after_report=working_quality)
     final_reverted = assessor.should_revert(final_delta, min_quality_delta=-0.02)
     if final_reverted:
         working = source.copy()
     allowed_steps = [step["name"] for step in step_metadata if step.get("applied") is True]
     no_op = bool(np.array_equal(working, source))
+    source_sha256 = _array_sha256(source)
     metadata = {
         "method": "no_op" if no_op else "conservative_deterministic",
         "variant_kind": "conservative_enhanced",
@@ -312,8 +323,8 @@ def conservative_enhance_photo(
         "final_quality_delta": final_delta.as_dict(),
         "final_quality_gate": "reverted" if final_reverted else "accepted",
         "runtime_ms": round((perf_counter() - started) * 1000.0, 3),
-        "input_pixel_sha256": _array_sha256(source),
-        "output_pixel_sha256": _array_sha256(working),
+        "input_pixel_sha256": source_sha256,
+        "output_pixel_sha256": source_sha256 if no_op else _array_sha256(working),
         "auto_release": False,
     }
     return working, metadata

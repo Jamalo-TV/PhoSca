@@ -32,7 +32,7 @@ def test_uint16_grayscale_is_scaled_explicitly_to_bgr8(tmp_path) -> None:
 
     values = np.array([[0, 32768, 65535]], dtype=np.uint16)
     path = tmp_path / "depth16.png"
-    Image.fromarray(values, mode="I;16").save(path)
+    Image.fromarray(values).save(path)
 
     bgr, metadata = load_image_with_metadata(path)
 

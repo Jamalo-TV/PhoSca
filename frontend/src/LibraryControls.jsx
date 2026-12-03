@@ -1,6 +1,6 @@
 import { Aperture, ArrowRight, BookOpen, Check, CircleAlert, ImagePlus, Plus, Upload, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { createAlbum } from "./api.js";
+import { createAlbum, scanImageAccept } from "./api.js";
 import { friendlyError, pageImage, thumbnail } from "./customerApi.js";
 
 export function Brand() {
@@ -56,12 +56,12 @@ export function NewAlbum({ onClose, onCreated }) {
   </form></Modal>;
 }
 
-export function UploadButton({ children = "Add pages", onFiles, busy, disabled, primary = false, icon: Icon = Upload }) {
+export function UploadButton({ children = "Add pages", onFiles, busy, disabled, primary = false, icon: Icon = Upload, busyLabel = "Uploading…" }) {
   const ref = useRef(null);
-  return <><input ref={ref} hidden type="file" multiple accept="image/jpeg,image/png" aria-label={children}
+  return <><input ref={ref} hidden type="file" multiple accept={scanImageAccept} aria-label={children}
     onChange={(e) => { const files = Array.from(e.target.files); e.target.value = ""; if (files.length) onFiles(files); }} />
     <button className={`ps-btn ${primary ? "ps-primary" : ""}`} type="button" disabled={disabled || busy} onClick={() => ref.current.click()}>
-      {busy ? <Spin /> : <Icon />}{busy ? "Uploading…" : children}</button></>;
+      {busy ? <Spin /> : <Icon />}{busy ? busyLabel : children}</button></>;
 }
 
 export function UploadArea({ quick = false, onFiles, busy }) {
@@ -73,7 +73,7 @@ export function UploadArea({ quick = false, onFiles, busy }) {
     <div className="ps-drop-copy"><ImagePlus className="ps-upload-icon" aria-hidden="true" />
       <h2>{quick ? "Start a quick scan" : "Add your first pages"}</h2>
       <p>{quick ? "Drop images here to scan without an album. You can return to them in Scan history." : "Drop photos of your album pages here, then scan them together."}</p>
-      <div className="ps-upload-row"><UploadButton onFiles={onFiles} busy={busy} primary>Choose images</UploadButton><small>JPG or PNG</small></div>
+      <div className="ps-upload-row"><UploadButton onFiles={onFiles} busy={busy} primary>Choose images</UploadButton></div>
     </div>{quick && <img className="ps-quick-art" src="/album-still-life.webp" alt="" />}</div>;
 }
 

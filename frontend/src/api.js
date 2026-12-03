@@ -1,4 +1,12 @@
 const jsonHeaders = { "Content-Type": "application/json" };
+export const scanImageAccept = [
+  "image/*", ".avif", ".heic", ".heif", ".hif", ".tif", ".tiff", ".psd", ".webp",
+  ".dib", ".ico", ".icns", ".jfif", ".jpe", ".mpo", ".jp2", ".j2k", ".j2c", ".jpc", ".jpf", ".jpx",
+  ".pbm", ".pgm", ".pnm", ".ppm", ".pcx", ".sgi", ".rgb", ".rgba", ".bw", ".dds", ".qoi", ".ras",
+  ".tga", ".icb", ".vda", ".vst",
+  ".3fr", ".arw", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf", ".iiq", ".kdc", ".mrw",
+  ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srw", ".x3f",
+].join(",");
 
 export async function parseResponse(response) {
   if (!response.ok) {
@@ -17,8 +25,8 @@ export async function parseResponse(response) {
   return response.json();
 }
 
-export async function listAlbums() {
-  return parseResponse(await fetch("/api/v1/albums"));
+export async function listAlbums({ production = false } = {}) {
+  return parseResponse(await fetch(production ? "/api/v1/albums?production=true" : "/api/v1/albums"));
 }
 
 export async function createAlbum(payload) {

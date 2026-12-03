@@ -175,36 +175,51 @@ def _side_line(
     if not len(starts):
         return None, evidence
 
-    hypotheses = starts[:, None] + slopes[:, None] * positions
-    delta = np.where(usable, np.abs(hypotheses[:, :, None] - distances), np.inf)
-    inliers = delta.min(axis=2) <= 1.1
-    support = inliers.mean(axis=1)
+    support = np.empty(len(starts))
+    quality = np.empty(len(starts))
     weights = np.clip(np.log1p(center) / np.log(48.0), 0.0, 1.0)
-    strength = np.where(delta <= 1.1, weights, 0).max(axis=2).mean(axis=1)
-    # Evidence needs to be distributed over the side, even when its center is distinctive.
-    coverage = np.stack([part.mean(axis=1) for part in np.array_split(inliers, 4, axis=1)], axis=1)
-    residual_score = (1 - np.minimum(delta.min(axis=2), 1)).mean(axis=1)
+    valid_distances = np.where(usable, distances, np.inf)
     norm_radius = max(out_radius, in_radius)
-    quality = 0.64 * support + 0.28 * strength + 0.08 * residual_score - 0.035 * np.abs(hypotheses).mean(axis=1) / norm_radius
-    distributed = (support >= 0.66) & (coverage.min(axis=1) >= 0.28)
-    if rim_color is not None:
-        # Matching paper can hide the end of a seam where two prints meet.
-        # Only one end can be inferred. Its adjacent edge must corroborate it.
-        distributed |= ((support >= 0.78) & (coverage[:, 1:3].min(axis=1) >= 0.8)
-                        & (coverage[:, [0, 3]].max(axis=1) >= 0.8))
-    quality = np.where(distributed, quality, -1.0)
+    # Reduce over peaks as we go. All hypotheses retain their original order and scores.
+    for first in range(0, len(starts), 128):
+        batch = slice(first, first + 128)
+        hypotheses = starts[batch, None] + slopes[batch, None] * positions
+        min_delta = np.full_like(hypotheses, np.inf)
+        max_weight = np.zeros(hypotheses.shape, dtype=weights.dtype)
+        for distance, weight in zip(valid_distances.T, weights.T, strict=True):
+            delta = np.abs(hypotheses - distance)
+            np.minimum(min_delta, delta, out=min_delta)
+            np.maximum(max_weight, weight, out=max_weight, where=delta <= 1.1)
+        inliers = min_delta <= 1.1
+        covered = inliers.mean(axis=1)
+        support[batch] = covered
+        strength = max_weight.mean(axis=1)
+        # Evidence needs to be distributed over the side, even when its center is distinctive.
+        coverage = np.stack([part.mean(axis=1) for part in np.array_split(inliers, 4, axis=1)], axis=1)
+        residual_score = (1 - np.minimum(min_delta, 1)).mean(axis=1)
+        score = 0.64 * covered + 0.28 * strength + 0.08 * residual_score - 0.035 * np.abs(hypotheses).mean(axis=1) / norm_radius
+        distributed = (covered >= 0.66) & (coverage.min(axis=1) >= 0.28)
+        if rim_color is not None:
+            # One end can be inferred when matching paper hides a seam between prints.
+            distributed |= ((covered >= 0.78) & (coverage[:, 1:3].min(axis=1) >= 0.8)
+                            & (coverage[:, [0, 3]].max(axis=1) >= 0.8))
+        quality[batch] = np.where(distributed, score, -1.0)
     winner = int(np.argmax(quality))
     evidence["support"] = round(float(support[winner]), 4)
     if quality[winner] < 0:
         return None, evidence
-    separation = np.abs(hypotheses - hypotheses[winner]).mean(axis=1)
-    competitors = (separation >= 2.4) & (quality >= quality[winner] - 0.045)
-    if competitors.any():
-        evidence["ambiguous"] = True
-        return None, evidence
+    winning_line = starts[winner] + slopes[winner] * positions
+    contenders = np.flatnonzero(quality >= quality[winner] - 0.045)
+    for first in range(0, len(contenders), 128):
+        batch = contenders[first:first + 128]
+        hypotheses = starts[batch, None] + slopes[batch, None] * positions
+        if (np.abs(hypotheses - winning_line).mean(axis=1) >= 2.4).any():
+            evidence["ambiguous"] = True
+            return None, evidence
 
-    nearest = distances[np.arange(len(positions)), delta[winner].argmin(axis=1)]
-    chosen = inliers[winner]
+    delta = np.where(usable, np.abs(winning_line[:, None] - distances), np.inf)
+    nearest = distances[np.arange(len(positions)), delta.argmin(axis=1)]
+    chosen = delta.min(axis=1) <= 1.1
     corner_span = int(np.ceil(0.12 * len(chosen)))
     start_support = round(float(chosen[:corner_span].mean()), 4)
     end_support = round(float(chosen[-corner_span:].mean()), 4)
@@ -531,6 +546,78 @@ def _stock_ring(image: np.ndarray, quad: np.ndarray, backing: np.ndarray) -> boo
         and (np.mean(np.linalg.norm(inside - stock, axis=2) <= 10, axis=1) >= .75).all()
         and (np.mean(np.linalg.norm(outside - backing, axis=2) <= 16, axis=1) >= .75).all()
     )
+
+
+def rounded_stock_detected(
+    image: np.ndarray, quad: np.ndarray, sides: list[dict], neighbors: Sequence[np.ndarray],
+    substrate: PageSubstrateModel | None,
+) -> bool:
+    """Recognize symmetric missing tips on a card with four exposed stock edges."""
+    if substrate is None or not substrate.available or any(side.get("support", 0) < .85 for side in sides):
+        return False
+    edges = np.roll(quad, -1, axis=0) - quad
+    lengths = np.linalg.norm(edges, axis=1)
+    directions = edges / lengths[:, None]
+    if any(
+        _side_near_neighbor(start, end, neighbors, reach=8.)
+        for start, end in zip(quad, np.roll(quad, -1, axis=0), strict=True)
+    ) or not _stock_ring(image, quad, substrate.median_lab):
+        return False
+    bisectors = directions - np.roll(directions, 1, axis=0)
+    depth = np.arange(1, min(16, round(float(lengths.min()) * .045)) + 1)
+    if len(depth) < 6:
+        return False
+    probes = quad[:, None, :] + bisectors[:, None, :] * depth[None, :, None]
+    if np.any((probes < 0) | (probes > np.array(image.shape[1::-1]) - 1)):
+        return False
+    colors = sample_lab_float32(image, probes)
+    matches_backing = substrate.distance(colors, probes) <= substrate.tolerance(floor=8., ceiling=15.)
+    if not matches_backing[:, :2].all():
+        return False
+    crossings = np.argmin(matches_backing, axis=1)
+    return bool(crossings.min() >= 2 and crossings.max() - crossings.min() <= 3 and all(
+        not matches_backing[index, crossing:crossing + 3].any() and crossing + 3 <= len(depth)
+        for index, crossing in enumerate(crossings)
+    ))
+
+
+def pale_motif_margin_uncertain(
+    image: np.ndarray, motif: np.ndarray, substrate: PageSubstrateModel | None = None,
+) -> bool:
+    """Veto an inner seam if a second pale band still separates it from the stock."""
+    suspect_sides = 0
+    backing = None
+    for start, end in zip(motif, np.roll(motif, -1, axis=0), strict=True):
+        tangent = end - start
+        outward = np.float32([tangent[1], -tangent[0]]) / np.linalg.norm(tangent)
+        centers = start + np.linspace(.17, .83, 48, dtype=np.float32)[:, None] * tangent
+        depths = np.float32([2, 3, 4, 11, 13, 15])
+        probes = centers[:, None, :] + depths[None, :, None] * outward
+        if np.any((probes < 0) | (probes > np.array(image.shape[1::-1]) - 1)):
+            continue
+        colors = sample_lab_float32(image, probes)
+        paper = np.median(colors[:, 3:], axis=1)
+        pale = np.median(colors[:, :3], axis=1)
+        center = np.median(paper, axis=0)
+        if not _is_pale_stock(center):
+            continue
+        shifts = pale - paper
+        delta = np.median(shifts, axis=0)
+        distance = np.linalg.norm(delta)
+        if 1.8 <= distance <= 15 and np.mean(
+            (np.linalg.norm(paper - center, axis=1) <= 3)
+            & (np.linalg.norm(shifts - delta, axis=1) <= max(1.6, distance * .55))
+            & (np.linalg.norm(shifts, axis=1) >= 1.6)
+        ) >= .78:
+            if substrate is not None and substrate.available:
+                backing_here = np.median(substrate.predict(probes[:, 4]), axis=0)
+            else:
+                if backing is None:
+                    backing = _backing_color(image)
+                backing_here = backing
+            if np.linalg.norm(center - backing_here) > 9:
+                suspect_sides += 1
+    return suspect_sides >= 2
 
 
 def retry_ambiguous_stock_edge(

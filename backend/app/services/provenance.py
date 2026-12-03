@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.models import Asset, Page, ProcessingRun, RunStatus, StageRun
 from app.pipeline.image_ops import sha256_file
+from app.utils.image_formats import RAW_EXTENSIONS, open_scan_image
 
 
 def _fingerprint_settings(settings: Settings) -> tuple[str, dict[str, Any]]:
@@ -56,7 +57,10 @@ async def get_or_create_run(session: AsyncSession, page: Page, settings: Setting
     return run
 
 
-async def start_stage(session: AsyncSession, run: ProcessingRun, stage: str, *, input_path: Path | None = None) -> StageRun:
+async def start_stage(
+    session: AsyncSession, run: ProcessingRun, stage: str, *,
+    input_path: Path | None = None, input_sha256: str | None = None,
+) -> StageRun:
     latest_attempt = await session.scalar(
         select(func.max(StageRun.attempt)).where(StageRun.processing_run_id == run.id, StageRun.stage == stage)
     )
@@ -65,7 +69,7 @@ async def start_stage(session: AsyncSession, run: ProcessingRun, stage: str, *, 
         stage=stage,
         attempt=int(latest_attempt or 0) + 1,
         status=RunStatus.running,
-        input_asset_sha256=sha256_file(input_path) if input_path and input_path.exists() else None,
+        input_asset_sha256=input_sha256 or (sha256_file(input_path) if input_path and input_path.exists() else None),
     )
     session.add(record)
     await session.flush()
@@ -78,10 +82,13 @@ def finish_stage(
     status: RunStatus,
     details: dict[str, Any] | None = None,
     output_path: Path | None = None,
+    output_sha256: str | None = None,
 ) -> None:
     record.status = status
     record.details = dict(details or {})
-    if output_path and output_path.exists():
+    if output_sha256 is not None:
+        record.output_asset_sha256 = output_sha256
+    elif output_path and output_path.exists():
         record.output_asset_sha256 = sha256_file(output_path)
 
 
@@ -101,6 +108,8 @@ async def record_asset(
     stage: StageRun | None = None,
     parent_asset: Asset | None = None,
     metadata: dict[str, Any] | None = None,
+    content_sha256: str | None = None,
+    decoded_size: tuple[int, int] | None = None,
 ) -> Asset:
     """Register a completed immutable asset exactly once by storage path."""
     if not path.is_file():
@@ -111,19 +120,22 @@ async def record_asset(
     width: int | None = None
     height: int | None = None
     media_type = "application/octet-stream"
-    try:
-        with Image.open(path) as image:
-            width, height = image.size
-            media_type = Image.MIME.get(image.format or "", media_type)
-    except OSError:
-        pass
+    if decoded_size is not None:
+        width, height = decoded_size
+    elif path.suffix.lower() not in RAW_EXTENSIONS:
+        try:
+            with open_scan_image(path) as image:
+                width, height = image.size
+                media_type = Image.MIME.get(image.format or "", media_type)
+        except OSError:
+            pass
     asset = Asset(
         processing_run_id=run.id,
         stage_run_id=stage.id if stage else None,
         parent_asset_id=parent_asset.id if parent_asset else None,
         role=role,
         storage_path=str(path),
-        content_sha256=sha256_file(path),
+        content_sha256=content_sha256 or sha256_file(path),
         media_type=media_type,
         width=width,
         height=height,

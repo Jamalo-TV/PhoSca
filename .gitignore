@@ -3,6 +3,7 @@
 .codex-remote-attachments/
 .venv/
 frontend/node_modules/
+desktop/build/
 __pycache__/
 *.py[cod]
 .pytest_cache/

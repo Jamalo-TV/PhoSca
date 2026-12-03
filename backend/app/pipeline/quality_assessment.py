@@ -82,16 +82,19 @@ def _blockiness(gray: np.ndarray) -> float:
     gray_f = gray.astype(np.float32)
     vertical = np.abs(np.diff(gray_f, axis=1))
     horizontal = np.abs(np.diff(gray_f, axis=0))
+    vertical_sum = vertical.sum(dtype=np.float64)
+    horizontal_sum = horizontal.sum(dtype=np.float64)
     scores: list[float] = []
     for phase in range(8):
         vb = vertical[:, phase::8]
         hb = horizontal[phase::8, :]
-        if not vb.size or not hb.size:
-            continue
-        vr = np.delete(vertical, np.arange(phase, vertical.shape[1], 8), axis=1)
-        hr = np.delete(horizontal, np.arange(phase, horizontal.shape[0], 8), axis=0)
-        regular = float(np.mean([vr.mean() if vr.size else 0.0, hr.mean() if hr.size else 0.0]))
-        boundary = float(np.mean([vb.mean(), hb.mean()]))
+        vb_sum = vb.sum(dtype=np.float64)
+        hb_sum = hb.sum(dtype=np.float64)
+        regular = float(np.mean(np.float32([
+            (vertical_sum - vb_sum) / (vertical.size - vb.size),
+            (horizontal_sum - hb_sum) / (horizontal.size - hb.size),
+        ])))
+        boundary = float(np.mean(np.float32([vb_sum / vb.size, hb_sum / hb.size])))
         scores.append(max(0.0, (boundary - regular) / 18.0))
     return float(np.clip(max(scores, default=0.0), 0.0, 1.0))
 
@@ -196,7 +199,10 @@ class QualityAssessor:
             mean_lab=tuple(float(value) for value in lab.mean(axis=(0, 1))),
         )
 
-    def compare(self, before: np.ndarray, after: np.ndarray) -> QualityDelta:
+    def compare(
+        self, before: np.ndarray, after: np.ndarray, *,
+        before_report: QualityReport | None = None, after_report: QualityReport | None = None,
+    ) -> QualityDelta:
         before, _ = normalize_bgr_uint8(before)
         after, _ = normalize_bgr_uint8(after)
         before_height, before_width = before.shape[:2]
@@ -208,9 +214,10 @@ class QualityAssessor:
         comparable = after
         if comparable.shape[:2] != before.shape[:2]:
             comparable = cv2.resize(comparable, (before_width, before_height), interpolation=cv2.INTER_AREA)
+            after_report = None
 
-        before_report = self.assess(before)
-        after_report = self.assess(comparable)
+        before_report = before_report or self.assess(before)
+        after_report = after_report or self.assess(comparable)
         overall_delta = after_report.overall_score - before_report.overall_score
         clipping_delta = after_report.clipping_ratio - before_report.clipping_ratio
         blockiness_delta = after_report.blockiness - before_report.blockiness

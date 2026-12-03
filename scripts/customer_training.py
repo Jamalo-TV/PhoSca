@@ -161,10 +161,11 @@ async def add_confirmed_pages(session, dataset: Path, known_hashes: set[str], sa
             continue
         try:
             labels = [confirmed_outline(item) for item in view["photos"]]
-            source = Path(page.storage_path).read_bytes()
+            source_path = Path(page.storage_path)
+            source = source_path.read_bytes()
             if sha256(source).hexdigest() != digest:
                 raise ValueError("Original page changed")
-            pixels = load_image(BytesIO(source))
+            pixels = load_image(BytesIO(source), extension=source_path.suffix)
         except (KeyError, TypeError, ValueError, OSError):
             # Dropping one invalid polygon would incorrectly label that print as background.
             counts["skipped"] += 1

@@ -4,6 +4,7 @@ import { lazy, Suspense } from "react";
 import CustomerApp from "./CustomerApp.jsx";
 
 import { OpeningLoader } from "./TabLoader.jsx";
+import { StartupAnimation } from "./StartupAnimation.jsx";
 
 const Studio = lazy(async () => {
   await import("./styles.css");
@@ -11,9 +12,11 @@ const Studio = lazy(async () => {
 });
 const isStudio = ["/studio", "/mobile"].some(path => location.pathname === path || location.pathname.startsWith(path + "/"));
 const OwnerDashboard = lazy(() => import("./OwnerDashboard.jsx"));
+const Enterprise = lazy(() => import("./enterprise.jsx"));
 const isOwner = /^\/admin\/?$/.test(location.pathname);
+const isEnterprise = /^\/(enterprise|produktion)\/?$/.test(location.pathname);
 
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && !window.phoscaDesktop && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/service-worker.js").catch(() => {});
   });
@@ -28,8 +31,10 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <Suspense fallback={<OpeningLoader />}>
-      {isOwner ? <OwnerDashboard /> : isStudio ? <Studio /> : <CustomerApp />}
-    </Suspense>
+    <StartupAnimation>
+      <Suspense fallback={<OpeningLoader />}>
+        {isOwner ? <OwnerDashboard /> : isStudio ? <Studio /> : isEnterprise ? <Enterprise /> : <CustomerApp />}
+      </Suspense>
+    </StartupAnimation>
   </React.StrictMode>
 );

@@ -471,6 +471,7 @@ def _legacy_mode(vertices, image, source_shape, rotation):
 
 
 def _render_crops(image, proposals, settings, temporary, *, protected=None):
+    from app.pipeline.edge_ownership import cache_peer_optical_edges
     from app.pipeline.image_ops import save_jpeg
     from app.pipeline.perspective import correct_photo_crop, page_plane_from_prints, page_substrate_from_masks
     from app.pipeline.protected_regions import detect_protected_regions
@@ -483,45 +484,46 @@ def _render_crops(image, proposals, settings, temporary, *, protected=None):
         page_plane = page_plane_from_prints(image, None, masks)
         page_substrate = page_substrate_from_masks(image, masks)
     rendered = []
-    for index, (box, mask, geometry_valid) in enumerate(proposals):
-        try:
-            result = correct_photo_crop(
-                image, box, mask,
-                trim_border=settings.enable_border_trim,
-                auto_orient=settings.enable_photo_orientation_correction,
-                orientation_model_path=settings.photo_orientation_model_path,
-                protected_regions=protected,
-                protect_regions=settings.enable_protected_region_guard,
-                allow_page_face_overlap=geometry_valid,
-                dual_mode=settings.enable_precise_photo_crops,
-                page_plane=page_plane,
-                page_substrate=page_substrate,
-                enable_classical_retry=settings.enable_classical_segmentation_fallback,
-                neighbor_masks=[
-                    neighbor_mask for n, (_, neighbor_mask, _) in enumerate(proposals) if n != index and neighbor_mask
-                ],
-            )
-        except (ValueError, cv2.error) as error:
-            rendered.append({"reason": str(error), "modes": {}, "images": {}})
-            continue
-        if settings.enable_precise_photo_crops:
-            modes = result.metadata["crop_modes"]
-            images = {"full_print": result.image}
-            if result.image_only is not None:
-                images["image_only"] = result.image_only
-        else:
-            rotation = (result.metadata.get("orientation") or {}).get("rotation_degrees", 0)
-            images = {"full_print": result.rectified_untrimmed}
-            modes = {"full_print": _legacy_mode(
-                result.metadata["source_quad"], result.rectified_untrimmed, image.shape, rotation,
-            )}
-            if result.metadata["border_trim"].get("applied"):
-                images["image_only"] = result.image
-                modes["image_only"] = _legacy_mode(result.metadata["warp_quad"], result.image, image.shape, rotation)
-        save_jpeg(temporary / f"{index}-full.jpg", images["full_print"])
-        if "image_only" in images and images["image_only"] is not images["full_print"]:
-            save_jpeg(temporary / f"{index}-motif.jpg", images["image_only"])
-        rendered.append({"images": images, "modes": modes, "metadata": result.metadata})
+    with cache_peer_optical_edges(image, page_substrate):
+        for index, (box, mask, geometry_valid) in enumerate(proposals):
+            try:
+                result = correct_photo_crop(
+                    image, box, mask,
+                    trim_border=settings.enable_border_trim,
+                    auto_orient=settings.enable_photo_orientation_correction,
+                    orientation_model_path=settings.photo_orientation_model_path,
+                    protected_regions=protected,
+                    protect_regions=settings.enable_protected_region_guard,
+                    allow_page_face_overlap=geometry_valid,
+                    dual_mode=settings.enable_precise_photo_crops,
+                    page_plane=page_plane,
+                    page_substrate=page_substrate,
+                    enable_classical_retry=settings.enable_classical_segmentation_fallback,
+                    neighbor_masks=[
+                        neighbor_mask for n, (_, neighbor_mask, _) in enumerate(proposals) if n != index and neighbor_mask
+                    ],
+                )
+            except (ValueError, cv2.error) as error:
+                rendered.append({"reason": str(error), "modes": {}, "images": {}})
+                continue
+            if settings.enable_precise_photo_crops:
+                modes = result.metadata["crop_modes"]
+                images = {"full_print": result.image}
+                if result.image_only is not None:
+                    images["image_only"] = result.image_only
+            else:
+                rotation = (result.metadata.get("orientation") or {}).get("rotation_degrees", 0)
+                images = {"full_print": result.rectified_untrimmed}
+                modes = {"full_print": _legacy_mode(
+                    result.metadata["source_quad"], result.rectified_untrimmed, image.shape, rotation,
+                )}
+                if result.metadata["border_trim"].get("applied"):
+                    images["image_only"] = result.image
+                    modes["image_only"] = _legacy_mode(result.metadata["warp_quad"], result.image, image.shape, rotation)
+            save_jpeg(temporary / f"{index}-full.jpg", images["full_print"])
+            if "image_only" in images and images["image_only"] is not images["full_print"]:
+                save_jpeg(temporary / f"{index}-motif.jpg", images["image_only"])
+            rendered.append({"images": images, "modes": modes, "metadata": result.metadata})
     return rendered
 
 

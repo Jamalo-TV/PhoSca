@@ -6,11 +6,12 @@ import json
 from pathlib import Path
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+from app.models import Album, ExtractedPhoto, Page, PageStatus, PhotoStatus
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
 
@@ -70,7 +71,7 @@ def describe_photo(photo: ExtractedPhoto) -> dict:
     }
 
 
-def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings) -> dict:
+def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> dict:
     items = [describe_photo(photo) for photo in photos]
     # Bind the decision to the visible results; a later edit or rescan can ask again.
     snapshot = [page.file_hash_sha256, page.status.value, page.blur_score, page.error_message,
@@ -82,15 +83,20 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings) 
     reason = None
     if page.status in {PageStatus.completed, PageStatus.review_needed}:
         if not items:
-            reason = "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is."
+            reason = ("PhoSca hat keine Fotos gefunden. Markiere fehlende Fotos oder bestätige die Seite ohne Fotos."
+                      if german else "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is.")
         elif any(not item["image"] for item in items):
-            reason = "An outline needs adjusting before its photo can be saved."
+            reason = ("Ein Rahmen muss korrigiert werden, damit PhoSca das Foto zuschneiden kann."
+                      if german else "An outline needs adjusting before its photo can be saved.")
         elif any(item["needs_check"] for item in items):
-            reason = "Take a look at the outlines. Do they follow the edges of your photos?"
+            reason = ("Prüfe, ob die markierten Rahmen genau an den Fotokanten liegen."
+                      if german else "Take a look at the outlines. Do they follow the edges of your photos?")
         elif page.blur_score is not None and page.blur_score < settings.blur_threshold:
-            reason = "This page looks a little soft. Check that the photos look right to you."
+            reason = ("Der Scan wirkt unscharf. Prüfe, ob die Fotos deutlich genug sind."
+                      if german else "This page looks a little soft. Check that the photos look right to you.")
         elif page.error_message:
-            reason = "Check that we found each photo on this page."
+            reason = ("Prüfe, ob PhoSca alle Fotos auf dieser Seite erkannt hat."
+                      if german else "Check that we found each photo on this page.")
         state = "check" if reason and not checked else "ready"
     return {
         "id": page.id, "name": page.original_filename, "state": state,
@@ -99,13 +105,43 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings) 
     }
 
 
-async def album_contents(session: AsyncSession, album_id: UUID):
+def describe_production_page(page: Page, photos: list[ExtractedPhoto], settings: Settings):
+    # Rejected outlines keep their number so removing one cannot rename another crop.
+    active = [(number, photo) for number, photo in enumerate(photos, 1)
+              if (photo.enhancement_applied or {}).get("review_rejected_detection") is None]
+    result = describe_page(page, [photo for _, photo in active], settings, german=True)
+    if result["state"] == "ready" and result["edits_to_confirm"]:
+        result["state"] = "check"
+    for item, (number, _) in zip(result["photos"], active):
+        item["number"] = number
+    return result, active
+
+
+async def album_contents(session: AsyncSession, album_id: UUID, *, include_rejected: bool = False):
     pages = (await session.scalars(select(Page).where(Page.album_id == album_id)
                                   .order_by(Page.created_at, Page.id))).all()
-    photos = (await session.scalars(select(ExtractedPhoto).where(
-        ExtractedPhoto.album_id == album_id, ExtractedPhoto.active_detection(),
-    ).order_by(ExtractedPhoto.created_at, ExtractedPhoto.id))).all()
+    photo_query = select(ExtractedPhoto).where(ExtractedPhoto.album_id == album_id)
+    if not include_rejected:
+        photo_query = photo_query.where(ExtractedPhoto.active_detection())
+    photos = (await session.scalars(photo_query.order_by(ExtractedPhoto.created_at, ExtractedPhoto.id))).all()
     by_page = defaultdict(list)
     for photo in photos:
         by_page[photo.page_id].append(photo)
     return pages, by_page
+
+
+async def production_files(session: AsyncSession, album: Album, settings: Settings) -> list[tuple[str, Path]]:
+    pages, photos = await album_contents(session, album.id, include_rejected=True)
+    files = []
+    for page_number, page in enumerate(pages, 1):
+        result, detections = describe_production_page(page, photos[page.id], settings)
+        if result["state"] != "ready":
+            raise HTTPException(409, f"Seite {page_number} muss vor dem Export geklärt werden.")
+        for photo_number, photo in detections:
+            path = customer_files(photo).primary
+            if path is None:
+                raise HTTPException(409, f"Seite {page_number} enthält eine fehlende Fotodatei.")
+            files.append((f"{album.order_number}_p{page_number:03d}_{photo_number:02d}{path.suffix}", path))
+    if not files:
+        raise HTTPException(404, "Keine Fotos zum Exportieren vorhanden.")
+    return files

@@ -66,6 +66,49 @@ def test_dense_view_fusion_retains_separately_observed_overlaps() -> None:
     assert winners == [first, second, other]
 
 
+def test_weak_dense_proposal_requires_two_unclipped_local_views() -> None:
+    from app.pipeline.segmentation import _fuse_dense_views
+
+    small = _detection({"x1": .1, "y1": .1, "x2": .2, "y2": .2}, .50, family="model")
+    evidence = {"score": .70}
+    assert _fuse_dense_views([[], [small]], [[], [evidence]]) == []
+    assert _fuse_dense_views([[], [small], [small]], [[], [evidence], [evidence]]) == [(small, evidence)]
+
+
+def test_small_weak_proposal_does_not_trigger_classical_with_a_supported_print() -> None:
+    from app.config import Settings
+    from app.pipeline.segmentation import _model_set_risk_reasons
+
+    settings = Settings(enable_precise_photo_crops=True, yolo_confidence_threshold=.70)
+    print_ = _detection({"x1": .1, "y1": .1, "x2": .45, "y2": .45}, .91, family="model")
+    ghost = _detection({"x1": .7, "y1": .7, "x2": .8, "y2": .8}, .30, family="model")
+    assert _model_set_risk_reasons([print_, ghost], settings, {0: {"score": .78}, 1: {"score": .19}}) == []
+    assert _model_set_risk_reasons([ghost], settings, {0: {"score": .19}})
+
+
+def test_capture_backing_veto_keeps_a_clipped_print_with_a_visible_seam() -> None:
+    from app.pipeline.segmentation import _plain_capture_backing
+
+    image = np.full((180, 200, 3), 68, np.uint8)
+    box = {"x1": 0., "y1": .2, "x2": .2, "y2": .8}
+    assert _plain_capture_backing(image, box)
+    image[36:144, :40] = 75
+    assert not _plain_capture_backing(image, box)
+
+
+def test_pale_motif_margin_veto_finds_a_second_native_band() -> None:
+    from app.pipeline.print_edges import pale_motif_margin_uncertain
+
+    image = np.full((180, 220, 3), 65, np.uint8)
+    image[18:162, 22:198] = (223, 231, 234)
+    image[35:145, 40:180] = (216, 221, 225)
+    image[43:137, 48:172] = (72, 112, 130)
+    inner = np.float32([[48, 43], [171, 43], [171, 136], [48, 136]])
+    true_motif = np.float32([[40, 35], [179, 35], [179, 144], [40, 144]])
+    assert pale_motif_margin_uncertain(image, inner)
+    assert not pale_motif_margin_uncertain(image, true_motif)
+
+
 def test_partial_dense_tiles_improve_observed_print_and_keep_unobserved_pair(monkeypatch) -> None:
     from app.pipeline import segmentation
 

@@ -12,6 +12,77 @@ def jpg(color):
     return image.getvalue()
 
 
+async def test_local_production_exports_only_confirmed_pages_with_stable_names(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.database import get_session_factory
+    from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+    from app.routers import library
+
+    albums = "/api/v1/albums"
+    create = await client.post(albums, json={"name": "Familienalbum", "order_number": "247", "description": "Pilot"})
+    assert create.status_code == 201, create.text
+    order = create.json()
+    assert order["order_number"] == "0247"
+    assert not (await client.get("/api/v1/profile")).json()["has_local_library"]
+    assert (await client.post(albums, json={"name": "Duplicate", "order_number": "0247"})).status_code == 409
+    await client.post(albums, json={"name": "Personal"})
+    assert [album["id"] for album in (await client.get(albums + "?production=true")).json()] == [order["id"]]
+
+    uploaded = await client.post(f"{albums}/{order['id']}/pages/upload?analyze=false", files=[
+        ("files", ("Page A.jpg", jpg("green"), "image/jpeg")),
+        ("files", ("Page B.jpg", jpg("blue"), "image/jpeg")),
+    ])
+    assert uploaded.status_code == 201, uploaded.text
+    first, second = [item["page_id"] for item in uploaded.json()["pages"]]
+    base = f"/api/v1/library/{order['id']}"
+    export = base + "/export"
+    assert (await client.get(export)).status_code == 409
+    batches = []
+    monkeypatch.setattr(library.process_pages_task, "delay", batches.append)
+    assert (await client.post(base + "/scan?only_uploaded=true")).json() == {"queued": 2}
+
+    async with get_session_factory()() as db:
+        page = await db.get(Page, UUID(first))
+        page.status = PageStatus.completed
+        now = datetime.now(timezone.utc)
+        for number, color in enumerate(("orange", "yellow")):
+            path = Path(page.storage_path).with_name(f"crop{number}.jpg")
+            path.write_bytes(jpg(color))
+            db.add(ExtractedPhoto(
+                page_id=page.id, album_id=page.album_id, created_at=now + timedelta(microseconds=number),
+                storage_path=str(path), bounding_box={"x1": .1, "y1": .1, "x2": .8, "y2": .8},
+                status=PhotoStatus.completed,
+            ))
+        (await db.get(Page, UUID(second))).status = PageStatus.failed
+        await db.commit()
+
+    assert (await client.post(base + "/scan?only_uploaded=true")).json() == {"queued": 0}
+    assert (await client.post(base + f"/scan?page_id={second}")).json() == {"queued": 1}
+    assert batches == [[first, second], [second]]
+    async with get_session_factory()() as db:
+        (await db.get(Page, UUID(second))).status = PageStatus.review_needed
+        await db.commit()
+
+    data = (await client.get(base)).json()
+    assert data["description"] == "Pilot"
+    ready, empty = data["pages"]
+    assert (ready["state"], empty["state"]) == ("ready", "check")
+    assert (await client.post(f"{base}/pages/{second}/check", json={"revision": empty["revision"]})).status_code == 200
+    removed = await client.delete(f"/api/v1/photos/{ready['photos'][0]['id']}?incorrect_outline=true")
+    assert removed.status_code == 204
+    ready = (await client.get(base)).json()["pages"][0]
+    assert ready["state"] == "check"
+    assert [photo["number"] for photo in ready["photos"]] == [2]
+    assert (await client.get(export)).status_code == 409
+    assert (await client.post(f"{base}/pages/{first}/check", json={"revision": ready["revision"]})).status_code == 200
+    archive = await client.get(export)
+    assert archive.status_code == 200
+    with ZipFile(BytesIO(archive.content)) as zip_file:
+        assert zip_file.namelist() == ["0247_p001_02.jpg"]
+        assert zip_file.read("0247_p001_02.jpg") == jpg("yellow")
+
+
 async def test_profiles_own_their_history_originals_and_deletions(client):
     profile = "/api/v1/profile"
     library = "/api/v1/library"

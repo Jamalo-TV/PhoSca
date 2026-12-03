@@ -21,7 +21,17 @@ export async function saveTrainingChoice(enabled) {
 }
 export const getLibrary = (signal) => request("/library", { signal });
 export const getCollection = (id, signal) => request(`/library/${id}`, { signal });
-export const startScan = (id) => request(`/library/${id}/scan`, { method: "POST" });
+export function startScan(id, { pageId, onlyUploaded = false } = {}) {
+  const query = new URLSearchParams();
+  if (pageId) query.set("page_id", pageId);
+  if (onlyUploaded) query.set("only_uploaded", "true");
+  return request(`/library/${id}/scan${query.size ? `?${query}` : ""}`, { method: "POST" });
+}
+export const productionArchive = (id) => `${base}/library/${id}/export`;
+export const createDesktopOrder = (order) => request("/desktop/orders", json(order));
+export const getDesktopFolders = (id) => request(`/desktop/orders/${id}/folders`);
+export const saveDesktopFolders = (id, folders) => request(`/desktop/orders/${id}/folders`, { ...json(folders), method: "PUT" });
+export const exportDesktopPhotos = (id) => request(`/desktop/orders/${id}/export`, { method: "POST" });
 export const deletePage = (id, pageId) => request(`/library/${id}/pages/${pageId}`, { method: "DELETE" });
 export const keepPage = (id, page) => request(`/library/${id}/pages/${page.id}/check`, json({ revision: page.revision }));
 export const pageImage = (id) => `${base}/pages/${id}/image?preview=true`;

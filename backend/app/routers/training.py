@@ -4,6 +4,7 @@ import json
 import math
 import os
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.core.auth import require_admin_principal
-from app.pipeline.image_ops import load_image
+from app.pipeline.image_ops import load_image, save_png
 from app.pipeline.segmentation import segment_album_page
 from app.utils.file_security import read_and_validate_upload, validate_original_filename
 
@@ -242,9 +243,15 @@ async def upload_training_images(
             max_file_size=settings.max_upload_size,
             max_request_size=settings.max_request_size,
             current_request_size=request_size,
+            max_image_pixels=settings.max_image_pixels,
+            max_image_frames=settings.max_image_frames,
         )
-        target = _unique_upload_path(validated.original_filename, validated.extension, settings)
-        target.write_bytes(validated.content)
+        if validated.extension in IMAGE_EXTENSIONS:
+            target = _unique_upload_path(validated.original_filename, validated.extension, settings)
+            target.write_bytes(validated.content)
+        else:
+            target = _unique_upload_path(validated.original_filename, ".png", settings)
+            save_png(target, load_image(BytesIO(validated.content), extension=validated.extension))
         saved.append(_image_record(target, settings))
     return {"images": saved}
 

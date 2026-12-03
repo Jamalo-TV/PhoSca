@@ -37,9 +37,11 @@ from app.pipeline.print_edges import (
     continuous_motif_rim,
     missing_corner_material,
     observed_rim_points,
+    pale_motif_margin_uncertain,
     print_corner_coverage,
     refine_print_boundary,
     retry_ambiguous_stock_edge,
+    rounded_stock_detected,
 )
 from app.pipeline.print_stock import find_outer_stock_candidate
 from app.pipeline.protected_regions import detect_protected_regions, merge_protected_regions, validate_protected_regions
@@ -798,7 +800,8 @@ def _dual_crop_result(
     page: np.ndarray, full_image: np.ndarray, source_quad: np.ndarray, matrix: np.ndarray, metadata: dict,
     inner: np.ndarray | None, full_reasons: list[str], *, trim_border: bool, auto_orient: bool,
     orientation_model_path: Path | None, page_regions: list[dict], protect_regions: bool, owned_sampling: bool,
-    neighbors: list[np.ndarray], corner_mount_detected: bool,
+    neighbors: list[np.ndarray], corner_mount_detected: bool, rounded_stock: bool,
+    motif_hint: np.ndarray | None, substrate: PageSubstrateModel | None,
 ) -> CropResult:
     page_height, page_width = page.shape[:2]
     height, width = full_image.shape[:2]
@@ -815,13 +818,21 @@ def _dual_crop_result(
     if gutter_quad is not None and full_mode["status"] == "review_needed":
         full_mode["suggested_warp_quad"] = gutter_quad
 
-    independent = corner_mount_detected and set(full_reasons) <= _LOCALIZED_OCCLUSION_REASONS
+    independent = (
+        corner_mount_detected and set(full_reasons) <= _LOCALIZED_OCCLUSION_REASONS
+        or rounded_stock and full_reasons == ["PRINT_CORNERS_UNCERTAIN"]
+    )
     preview_only = bool(full_reasons) and set(full_reasons) <= _CROP_PREVIEW_REASONS
     if not full_reasons or independent or preview_only:
         quad, diagnostics, image_reasons = _inner_crop_plan(
             full_image, matrix, inner, trim_border=trim_border, page_width=page_width, page_height=page_height,
             page_regions=page_regions, protect_regions=protect_regions, allow_wide_search=not independent,
         )
+        if (quad is None and not independent and motif_hint is not None
+                and image_reasons == ["IMAGE_BOUNDARY_UNCERTAIN"] and trim_border):
+            quad = _order_points(cv2.perspectiveTransform(motif_hint[None], matrix)[0])
+            diagnostics = {"method": "wide_paper_rim", "applied": True, "concentric_mount": True}
+            image_reasons = []
         wide_rim = diagnostics["method"] == "wide_paper_rim"
         suggested_quad = None
         seam_traces = []
@@ -870,6 +881,10 @@ def _dual_crop_result(
                         _validate_quad(candidate, width, height)
                         source, quad = refined, candidate
                 _validate_quad(source, page_width, page_height)
+                if inner is None and (four_rim_edges or wide_rim) and not image_reasons and pale_motif_margin_uncertain(
+                    page, source, substrate,
+                ):
+                    image_reasons.append("IMAGE_BOUNDARY_UNCERTAIN")
                 measured = metadata["aspect_ratio_estimation"]["method"] in {
                     "known_print_aspect", "measured_page_reference", "calibrated_camera", "estimated_page_plane",
                     "measured_page_plane",
@@ -1025,6 +1040,7 @@ class _PrintInspection:
     boundary: dict
     reasons: list[str]
     corner_mount: bool
+    rounded_stock: bool
     protection: dict
 
 
@@ -1039,6 +1055,7 @@ def _inspect_print(
     boundary: dict = {}
     reasons: list[str] = []
     corner_mount = False
+    rounded_stock = False
     edge_confirmation = False
     if dual_mode and not manual and mask.get("warp_quad") is None:
         if substrate is None:
@@ -1093,14 +1110,18 @@ def _inspect_print(
             and "observed_rim_lab" in evidence and index not in inferred
         }
         occluded = _neighbor_occlusion(page, quad, visible, neighbors, inferred_sides=inferred, observed_sides=observed)
+        missing_stock = not reasons and not occluded and missing_corner_material(page, quad)
         if _clipped_visible_corner(quad, visible) or occluded:
             reasons.append("PRINT_POSSIBLY_OCCLUDED")
-        if not reasons and missing_corner_material(page, quad):
+        if not reasons and missing_stock:
             reasons.append("PRINT_CORNERS_UNCERTAIN")
         if not occluded and set(reasons) <= _LOCALIZED_OCCLUSION_REASONS:
             covered, corner_mount = print_corner_coverage(page, quad)
             if covered and not reasons:
                 reasons.append("PRINT_POSSIBLY_OCCLUDED")
+            if reasons and not manual and not corner_mount and rounded_stock_detected(page, quad, sides, neighbors, substrate):
+                rounded_stock = True
+                reasons[:] = ["PRINT_CORNERS_UNCERTAIN"]
         if not manual and reasons and set(reasons) & {
             "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
             "PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED", PRINT_EDGE_CONFIRMATION_REQUIRED,
@@ -1130,7 +1151,7 @@ def _inspect_print(
         reasons.append("POSSIBLE_CONTENT_CUTOFF")
     if edge_confirmation and not reasons:
         reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
-    return _PrintInspection(quad, metrics, boundary, reasons, corner_mount, protection)
+    return _PrintInspection(quad, metrics, boundary, reasons, corner_mount, rounded_stock, protection)
 
 
 def _source_visible_outline(
@@ -1356,6 +1377,8 @@ def correct_photo_crop(
     }
     if dual_mode:
         metadata.update(boundary_refinement=boundary_refinement, aspect_ratio_estimation=aspect)
+        if inspection.rounded_stock:
+            metadata["rounded_stock_detected"] = True
         observed = _source_visible_outline(
             page_image, mask, inspection, visible, neighbor_polygons, neighbor_masks or [],
         )
@@ -1363,11 +1386,17 @@ def correct_photo_crop(
             outline, source = observed
             metadata["refined_visible_polygon"] = _vertices_on_page(outline, width, height)
             metadata["refined_visibility_source"] = source
+        try:
+            motif_hint = _explicit_quad(mask, "candidate_motif_polygon", width, height)
+        except ValueError:
+            motif_hint = None
         return _dual_crop_result(
             page_image, corrected, src_points, matrix, metadata, _explicit_quad(mask, "image_quad", width, height),
             full_reasons, trim_border=trim_border, auto_orient=auto_orient, orientation_model_path=orientation_model_path,
             page_regions=regions, protect_regions=protect_regions, owned_sampling=owned_sampling,
             neighbors=neighbor_polygons, corner_mount_detected=corner_mount_detected,
+            rounded_stock=inspection.rounded_stock,
+            motif_hint=motif_hint, substrate=page_substrate,
         )
     rectified_untrimmed = corrected.copy()
     if trim_border and protection["passed"]:

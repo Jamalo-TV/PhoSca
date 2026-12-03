@@ -13,7 +13,15 @@ _ROTATIONS = (0, 90, 180, 270)
 def _cached_orientation_session(model_path: str, modified_ns: int):
     import onnxruntime as ort
 
-    return ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    providers = ["CPUExecutionProvider"]
+    if "CUDAExecutionProvider" in ort.get_available_providers():
+        providers.insert(0, "CUDAExecutionProvider")
+    try:
+        return ort.InferenceSession(model_path, providers=providers)
+    except Exception:
+        if len(providers) == 1:
+            raise
+        return ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
 
 
 @lru_cache(maxsize=4)
@@ -125,6 +133,11 @@ def _detail_gravity_score(image: np.ndarray) -> float:
 
 
 def _heuristic_orientation_scores(image: np.ndarray) -> dict[int, dict[str, float]]:
+    height, width = image.shape[:2]
+    if max(height, width) > 480:
+        scale = 480 / max(height, width)
+        image = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))),
+                           interpolation=cv2.INTER_AREA)
     scores: dict[int, dict[str, float]] = {}
     for angle in _ROTATIONS:
         rotated = rotate_image(image, angle)

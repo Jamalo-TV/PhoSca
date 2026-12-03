@@ -2,11 +2,21 @@
 
 Local-first photo album digitization stack for high-resolution album page ingestion, segmentation, OCR review, enhancement, metadata persistence, and manual correction.
 
+## PhoSca für Windows
+
+Führe `./build_desktop.ps1 -Register` aus, um die App zu bauen und **PhoSca Enterprise** im Windows-Startmenü verfügbar zu machen. Du kannst sie auch über `./start_phosca.ps1` starten. Enterprise lädt seine Oberfläche aus dem App-Ordner und spricht über lokale Pipes mit dem Python-Scanprozess. Windows WebView2 und Python 3.11 oder neuer mit den Abhängigkeiten aus `backend/requirements.txt` werden benötigt. Der Launcher nutzt bevorzugt die Python-Umgebung unter `.venv`. Die SQLite-Datenbank und die Scans liegen unter `%LOCALAPPDATA%\PhoSca\production`.
+
+Wähle beim Anlegen eines Auftrags den Eingangsordner und optional einen Zielordner für Fotos. **Neue Seiten automatisch scannen** startet die Verarbeitung, sobald eine neue unterstützte Bilddatei vollständig im Eingangsordner liegt. Im manuellen Modus sammelst du die Seiten und klickst auf **Seiten scannen**. Über **Neues Fenster** oder **Strg+N** kannst du gleichzeitig einen weiteren Auftrag öffnen.
+
+PhoSca importiert unter anderem JPEG, PNG, WebP, TIFF, HEIC/HEIF, AVIF, GIF, BMP, JPEG 2000 und zusammengeführte PSD-Bilder. Gängige Kamera-RAW-Formate wie DNG, CR2/CR3, NEF, ARW und RAF werden verarbeitet, sofern der Decoder das Kameramodell unterstützt. Jede Datei entspricht einer Scan-Seite. Exportiere mehrseitige oder animierte Dateien vor dem Import als einzelne Standbilder.
+
+Klicke auf eine Seite, um ihre Zuschnitte zu prüfen. Über **Seiten zur Prüfung** gehst du die markierten Seiten durch. **Alle Seiten nacheinander prüfen** umfasst auch die automatisch freigegebenen Seiten. Sobald alle Seiten bereit sind, schreibt **Fotos exportieren** die Fotos in den Zielordner oder in den Eingangsordner. Identische Dateien werden übersprungen. Bei gleichnamigen Dateien mit anderem Inhalt meldet PhoSca einen Konflikt.
+
 ## Run With Docker Compose
 
 1. Copy `.env.example` to `.env`.
 2. Set `HOST_STORAGE_PATH` to the absolute path of this repository's `storage` directory.
-3. On Windows, run `./start_phosca.ps1` in PowerShell. The launcher records the build's source revision, builds the images, and opens PhoSca. To run Compose directly from PowerShell, use both commands in the same shell:
+3. On Windows, run `./start_phosca.ps1 -Web` in PowerShell. The launcher records the build's source revision, builds the images, and opens the web workspace. To run Compose directly from PowerShell, use both commands in the same shell:
 
 ```powershell
 & ./scripts/set_build_version.ps1
@@ -25,6 +35,10 @@ Services:
 - Restoration queue: optional enhancement, one resident process per accelerator
 
 The backend and worker run as UID `1000`, containers use `no-new-privileges`, and the storage volume is configured with `noexec,nosuid,nodev`.
+
+## Enterprise im Browser
+
+Öffne [Enterprise](http://localhost/enterprise) in der lokalen Web-Installation. Lege einen Auftrag mit numerischer Auftragsnummer an und lade Bilder über **Scandateien importieren** im Bereich **Eingang** hoch. Nach der Verarbeitung und Prüfung kannst du die Fotos als ZIP herunterladen. Die Dateien heissen zum Beispiel `0247_p012_03.jpg`.
 
 ## Customer workspace
 

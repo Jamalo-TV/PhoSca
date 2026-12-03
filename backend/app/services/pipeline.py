@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 from copy import deepcopy
+from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID, uuid4
@@ -33,7 +35,7 @@ from app.models import (
     PhotoStatus,
     RunStatus,
 )
-from app.pipeline.camera_calibration import CAMERA_ASPECT_REVIEW, CameraCalibration, load_crop_source
+from app.pipeline.camera_calibration import CAMERA_ASPECT_REVIEW, CameraCalibration, capture_calibration, load_crop_source
 from app.pipeline.confidence import calibrate_confidence
 from app.pipeline.crop_validation import (
     CROP_VALIDATION_UNAVAILABLE,
@@ -55,7 +57,7 @@ from app.pipeline.geometry import normalized_vertices_to_pixels
 from app.pipeline.image_ops import calculate_blur_score, load_image, save_jpeg, save_png, sha256_file
 from app.pipeline.ocr import classify_ocr_blocks, run_paddle_ocr, run_sidecar_ocr
 from app.pipeline.page_plane import MeasuredPrintReference, PrintPagePlane
-from app.pipeline.edge_ownership import PageSubstrateModel
+from app.pipeline.edge_ownership import PageSubstrateModel, cache_peer_optical_edges
 from app.pipeline.perspective import (
     apply_refined_visibility, correct_photo_crop, page_plane_from_prints, page_substrate_from_masks,
 )
@@ -74,9 +76,16 @@ from app.services.provenance import (
     record_asset,
     start_stage,
 )
+from app.utils.image_formats import RAW_EXTENSIONS
 
 logger = structlog.get_logger(__name__)
 _local_pipeline_lock = asyncio.Lock()
+
+
+@dataclass
+class PageProcessingContext:
+    image: np.ndarray | None = None
+    sha256: str | None = None
 
 
 def _append_metadata(entity: Page | ExtractedPhoto, step: str, payload: dict) -> None:
@@ -128,16 +137,17 @@ def _source_variant_record(name: str, path: Path, *, selected: bool, metadata: d
 
 
 async def ingestion_task_logic(
-    session: AsyncSession, page_id: UUID, settings: Settings, *, update_page_status: bool = True
+    session: AsyncSession, page_id: UUID, settings: Settings, *, update_page_status: bool = True,
+    context: PageProcessingContext | None = None,
 ) -> dict:
     page = await session.get(Page, page_id)
     if page is None:
         raise ValueError(f"Page not found: {page_id}")
     run = await get_or_create_run(session, page, settings)
-    stage = await start_stage(session, run, "ingestion", input_path=Path(page.storage_path))
-
     path = Path(page.storage_path)
-    actual_hash = sha256_file(path)
+    payload = await asyncio.to_thread(path.read_bytes) if context is not None else None
+    actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else sha256_file(path)
+    stage = await start_stage(session, run, "ingestion", input_sha256=actual_hash)
     if actual_hash != page.file_hash_sha256:
         page.status = PageStatus.failed
         page.error_message = "SHA-256 verification failed."
@@ -154,7 +164,11 @@ async def ingestion_task_logic(
         logger.warning("page_ingestion_failed", page_id=str(page.id), reason="sha256_verification_failed", **dlq)
         raise ValueError(page.error_message)
 
-    image = await asyncio.to_thread(load_image, path)
+    image = await asyncio.to_thread(load_image, BytesIO(payload) if payload is not None else path, extension=path.suffix)
+    del payload
+    if context is not None:
+        image.setflags(write=False)
+        context.image, context.sha256 = image, actual_hash
     blur_score = await asyncio.to_thread(calculate_blur_score, image)
     page.blur_score = blur_score
     needs_review = blur_score < settings.blur_threshold
@@ -171,7 +185,10 @@ async def ingestion_task_logic(
         },
     )
     session.add(AuditLog(entity_type="page", entity_id=page.id, action="ingested", details={"blur_score": blur_score}))
-    input_asset = await record_asset(session, run, path=path, role="page_original", stage=stage)
+    raw_size = (image.shape[1], image.shape[0]) if path.suffix.lower() in RAW_EXTENSIONS else None
+    input_asset = await record_asset(
+        session, run, path=path, role="page_original", stage=stage, content_sha256=actual_hash, decoded_size=raw_size,
+    )
     manifest = dict(run.manifest or {})
     manifest["input_asset_id"] = str(input_asset.id)
     run.manifest = manifest
@@ -182,14 +199,15 @@ async def ingestion_task_logic(
         stage,
         status=RunStatus.review_needed if needs_review else RunStatus.completed,
         details=ingestion_details,
-        output_path=path,
+        output_sha256=actual_hash,
     )
     await session.commit()
     return {"page_id": str(page.id), "status": page.status.value, "blur_score": blur_score}
 
 
 async def segmentation_task_logic(
-    session: AsyncSession, page_id: UUID, settings: Settings, *, update_page_status: bool = True
+    session: AsyncSession, page_id: UUID, settings: Settings, *, update_page_status: bool = True,
+    context: PageProcessingContext | None = None,
 ) -> dict:
     page = await session.get(Page, page_id)
     if page is None:
@@ -205,14 +223,18 @@ async def segmentation_task_logic(
             "photo_ids": existing_photo_ids,
             "metadata": {"idempotent_replay": True, "run_id": str(run.id)},
         }
-    stage = await start_stage(session, run, "segmentation", input_path=Path(page.storage_path))
+    stage = await start_stage(
+        session, run, "segmentation", input_path=Path(page.storage_path), input_sha256=context.sha256 if context else None,
+    )
 
     page.training_edit_consent = None
     page.processing_metadata = {key: value for key, value in (page.processing_metadata or {}).items()
                                 if key not in {"customer_checked", "customer_edited"}}
     prior_review_required = page.status == PageStatus.review_needed
     page.status = PageStatus.processing
-    image = await asyncio.to_thread(load_image, Path(page.storage_path))
+    image = context.image if context is not None and context.image is not None else await asyncio.to_thread(
+        load_image, Path(page.storage_path),
+    )
     cutout_ready_image, cutout_prep_metadata = await asyncio.to_thread(prepare_for_cutout, image)
     _append_metadata(page, "pre_cutout_enhancement", cutout_prep_metadata)
     protected_regions = (
@@ -356,6 +378,7 @@ async def perspective_correction_task_logic(
     page_camera: CameraCalibration | None = None,
     page_plane: PrintPagePlane | None = None,
     page_substrate: PageSubstrateModel | None = None,
+    page_sha256: str | None = None,
 ) -> dict:
     photo = await session.scalar(
         select(ExtractedPhoto)
@@ -385,7 +408,9 @@ async def perspective_correction_task_logic(
                 "review_required": bool(full_mode and full_mode["status"] != "ready"),
                 "reason": next(iter(full_mode.get("reason_codes", [])), "CROP_GEOMETRY_UNCERTAIN") if full_mode else None,
             }
-    stage = await start_stage(session, run, "perspective_correction", input_path=Path(photo.page.storage_path))
+    stage = await start_stage(
+        session, run, "perspective_correction", input_path=Path(photo.page.storage_path), input_sha256=page_sha256,
+    )
 
     loads_source = page_image is None
     if page_image is None:
@@ -665,15 +690,18 @@ async def perspective_correction_task_logic(
     }
 
 
-async def ocr_task_logic(session: AsyncSession, page_id: UUID, settings: Settings) -> dict:
+async def ocr_task_logic(
+    session: AsyncSession, page_id: UUID, settings: Settings, *, context: PageProcessingContext | None = None,
+) -> dict:
     page = await session.scalar(select(Page).options(selectinload(Page.photos)).where(Page.id == page_id))
     if page is None:
         raise ValueError(f"Page not found: {page_id}")
     run = await get_or_create_run(session, page, settings)
-    stage = await start_stage(session, run, "ocr", input_path=Path(page.storage_path))
-
     page_path = Path(page.storage_path)
-    image = await asyncio.to_thread(load_image, page_path)
+    stage = await start_stage(session, run, "ocr", input_path=page_path, input_sha256=context.sha256 if context else None)
+    image = context.image if context is not None and context.image is not None else await asyncio.to_thread(
+        load_image, page_path,
+    )
     try:
         blocks, ocr_metadata = await asyncio.to_thread(run_paddle_ocr, image, settings)
     except Exception as exc:  # noqa: BLE001 - caption recognition is optional for cutouts.
@@ -1160,8 +1188,9 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
         await session.flush()
         await session.execute(update(Album).where(Album.id == page.album_id).values(status=AlbumStatus.processing))
         await session.commit()
-        ingestion = await ingestion_task_logic(session, page_id, settings, update_page_status=False)
-        segmentation = await segmentation_task_logic(session, page_id, settings, update_page_status=False)
+        context = PageProcessingContext()
+        ingestion = await ingestion_task_logic(session, page_id, settings, update_page_status=False, context=context)
+        segmentation = await segmentation_task_logic(session, page_id, settings, update_page_status=False, context=context)
         active_ids = set(await session.scalars(select(ExtractedPhoto.id).where(
             ExtractedPhoto.page_id == page_id, ExtractedPhoto.active_detection(),
         )))
@@ -1171,11 +1200,12 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
         page_plane = None
         page_substrate = None
         if photo_ids:
-            correction_source, page_camera = await asyncio.to_thread(
-                load_crop_source, Path(page.storage_path), page.file_hash_sha256,
-                settings.camera_calibration_path if settings.enable_precise_photo_crops else None,
-            )
+            correction_source = context.image
+            assert correction_source is not None
             if settings.enable_precise_photo_crops:
+                page_camera = capture_calibration(settings.camera_calibration_path, context.sha256)
+                if page_camera is not None and correction_source.shape[:2] != (page_camera.height, page_camera.width):
+                    page_camera = None
                 rows = await session.execute(select(
                     ExtractedPhoto.id,
                     ExtractedPhoto.segmentation_mask,
@@ -1199,15 +1229,17 @@ async def process_page_pipeline(page_id: UUID, settings: Settings | None = None)
                         page_plane_from_prints, correction_source, page_camera.matrix if page_camera is not None else None,
                         masks, measured_references=references,
                     )
-        corrections = [
-            await perspective_correction_task_logic(
-                session, photo_id, settings, skip_if_exists=True, page_image=correction_source, page_camera=page_camera,
-                page_plane=page_plane, page_substrate=page_substrate,
-            )
-            for photo_id in photo_ids
-        ]
+        with cache_peer_optical_edges(context.image, page_substrate):
+            corrections = [
+                await perspective_correction_task_logic(
+                    session, photo_id, settings, skip_if_exists=True, page_image=correction_source, page_camera=page_camera,
+                    page_plane=page_plane, page_substrate=page_substrate, page_sha256=context.sha256,
+                )
+                for photo_id in photo_ids
+            ]
         del correction_source
-        await ocr_task_logic(session, page_id, settings)
+        await ocr_task_logic(session, page_id, settings, context=context)
+        del context
         photo_results = list(ready_photos.values())
         for photo_id, correction in zip(photo_ids, corrections):
             if correction.get("review_required"):

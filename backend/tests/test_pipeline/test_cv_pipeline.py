@@ -176,7 +176,8 @@ def test_yolo_segmentation_parser_uses_proto_mask_polygon() -> None:
         segmentation_min_aspect_ratio=0.2,
         segmentation_max_aspect_ratio=5.0,
     )
-    prediction = np.array([[[8.0, 8.0, 8.0, 8.0, 0.91, 1.0]]], dtype=np.float32)
+    prediction = np.array([[[8.0, 8.0, 8.0, 8.0, 0.91, 0.04, 1.0],
+                            [5.0, 5.0, 4.0, 4.0, 0.30, 0.99, 1.0]]], dtype=np.float32)
     proto = np.full((1, 1, 16, 16), -8.0, dtype=np.float32)
     proto[0, 0, 4:12, 5:11] = 8.0
 
@@ -714,6 +715,7 @@ async def test_full_synthetic_page_pipeline(client, monkeypatch) -> None:
         StageRun,
     )
     from app.services.pipeline import process_page_pipeline
+    from app.services import pipeline
 
     monkeypatch.setenv("ENABLE_PRECISE_PHOTO_CROPS", "false")
     get_settings.cache_clear()
@@ -754,9 +756,19 @@ async def test_full_synthetic_page_pipeline(client, monkeypatch) -> None:
         await session.commit()
         page_id = page.id
 
+    load_image = pipeline.load_image
+    original_decodes = []
+
+    def count_page_decode(source, **kwargs):
+        if hasattr(source, "read") or source == page_path:
+            original_decodes.append(source)
+        return load_image(source, **kwargs)
+
+    monkeypatch.setattr(pipeline, "load_image", count_page_decode)
     result = await process_page_pipeline(page_id, settings)
     replay = await process_page_pipeline(page_id, settings)
 
+    assert len(original_decodes) == 1
     assert result["status"] in {"completed", "review_needed"}
     assert replay["idempotent_replay"] is True
     async with get_session_factory()() as session:

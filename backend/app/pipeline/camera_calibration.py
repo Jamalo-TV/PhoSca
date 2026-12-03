@@ -96,7 +96,7 @@ def load_crop_source(
     payload = path.read_bytes()
     if hashlib.sha256(payload).hexdigest() != calibration.capture_sha256:
         raise ValueError("Camera calibration source hash does not match the original capture")
-    image = load_image(BytesIO(payload))
+    image = load_image(BytesIO(payload), extension=path.suffix)
     if image.shape[:2] != (calibration.height, calibration.width):
         return image, None
     return image, calibration

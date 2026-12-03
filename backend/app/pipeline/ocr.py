@@ -48,6 +48,8 @@ def _normalize_paddle_box(points: list, width: int, height: int) -> dict[str, fl
 
 
 def run_paddle_ocr(image: np.ndarray, settings: Settings) -> tuple[list[OCRBlock], dict]:
+    if not settings.enable_paddle_ocr:
+        return [], {"ocr_engine": "paddleocr", "available": False, "disabled": True}
     model_dir = str(settings.paddleocr_model_path)
     language = getattr(settings, "paddleocr_language", "en")
     try:

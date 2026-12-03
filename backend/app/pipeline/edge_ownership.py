@@ -9,7 +9,9 @@ outer print paper rims.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -258,6 +260,20 @@ def _signed_distance_to_line(points: np.ndarray, line: np.ndarray) -> np.ndarray
     return points[:, 0] * line[0] + points[:, 1] * line[1] + line[2]
 
 
+_peer_edge_cache: ContextVar[
+    tuple[np.ndarray, PageSubstrateModel | None, dict[bytes, list[PeerOpticalEdge]]] | None
+] = ContextVar("peer_edge_cache", default=None)
+
+
+@contextmanager
+def cache_peer_optical_edges(image: np.ndarray, substrate: PageSubstrateModel | None):
+    token = _peer_edge_cache.set((image, substrate, {}))
+    try:
+        yield
+    finally:
+        _peer_edge_cache.reset(token)
+
+
 def discover_peer_optical_edges(
     image: np.ndarray,
     target_proposal: np.ndarray,
@@ -267,14 +283,8 @@ def discover_peer_optical_edges(
     """Pass-1 outer optical-edge discovery for neighbors close to the target print."""
     if not neighbor_polygons:
         return []
-    from app.pipeline.geometry import order_quad_cyclic, quad_from_polygon
-    from app.pipeline.print_edges import (
-        _line_endpoints,
-        _observe_print_rim,
-        _pale_outside_strip,
-        _side_line,
-    )
-
+    scope = _peer_edge_cache.get()
+    cache = scope[2] if scope is not None and scope[0] is image and scope[1] is substrate else None
     t_low = target_proposal.min(axis=0)
     t_high = target_proposal.max(axis=0)
     t_sides = np.linalg.norm(np.roll(target_proposal, -1, axis=0) - target_proposal, axis=1)
@@ -288,91 +298,114 @@ def discover_peer_optical_edges(
         p_low, p_high = pts.min(axis=0), pts.max(axis=0)
         if np.any(p_high < t_low - reach) or np.any(p_low > t_high + reach):
             continue
-        try:
-            peer_quad = order_quad_cyclic(pts if len(pts) == 4 else quad_from_polygon(pts)[0])
-        except (ValueError, cv2.error):
+        key = pts.tobytes()
+        if cache is None:
+            fitted = _fit_peer_optical_edges(image, pts, substrate)
+        elif key in cache:
+            fitted = cache[key]
+        else:
+            fitted = cache[key] = _fit_peer_optical_edges(image, pts, substrate)
+        edges.extend(replace(edge, peer_index=peer_index) for edge in fitted)
+    return edges
+
+
+def _fit_peer_optical_edges(
+    image: np.ndarray, pts: np.ndarray, substrate: PageSubstrateModel | None,
+) -> list[PeerOpticalEdge]:
+    from app.pipeline.geometry import order_quad_cyclic, quad_from_polygon
+    from app.pipeline.print_edges import (
+        _line_endpoints,
+        _observe_print_rim,
+        _pale_outside_strip,
+        _side_line,
+    )
+
+    edges: list[PeerOpticalEdge] = []
+    try:
+        peer_quad = order_quad_cyclic(pts if len(pts) == 4 else quad_from_polygon(pts)[0])
+    except (ValueError, cv2.error):
+        return []
+    peer_sides = np.linalg.norm(np.roll(peer_quad, -1, axis=0) - peer_quad, axis=1)
+    if float(peer_sides.min()) < 16.0:
+        return []
+    radius = min(56, max(4, round(float(peer_sides.min()) * 0.042)))
+    wider = min(130, round(float(peer_sides.min()) * 0.112))
+
+    fitted: list[tuple[np.ndarray | None, np.ndarray, np.ndarray, np.ndarray, bool]] = []
+    rings: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for side_idx in range(4):
+        start = peer_quad[side_idx]
+        end = peer_quad[(side_idx + 1) % 4]
+        tangent = end - start
+        length = float(np.linalg.norm(tangent))
+        if length < 12.0:
             continue
-        peer_sides = np.linalg.norm(np.roll(peer_quad, -1, axis=0) - peer_quad, axis=1)
-        if float(peer_sides.min()) < 16.0:
-            continue
-        radius = min(56, max(4, round(float(peer_sides.min()) * 0.042)))
-        wider = min(130, round(float(peer_sides.min()) * 0.112))
-
-        fitted: list[tuple[np.ndarray | None, np.ndarray, np.ndarray, np.ndarray, bool]] = []
-        rings: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-        for side_idx in range(4):
-            start = peer_quad[side_idx]
-            end = peer_quad[(side_idx + 1) % 4]
-            tangent = end - start
-            length = float(np.linalg.norm(tangent))
-            if length < 12.0:
-                continue
-            inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
-            line, res = _side_line(image, start, end, radius)
-            opt_line = None
-            measured = False
-            if line is not None:
-                # Undo the +0.5 inward pixel-center shift to obtain the exact optical crossing.
-                first, last = _line_endpoints(start, end, line)
-                opt_first = first - 0.5 * inward
-                opt_last = last - 0.5 * inward
-                opt_line = _optical_line_from_endpoints(opt_first, opt_last, inward)
-                measured = opt_line is not None
-                # Also check whether the peer's proposal started inside its motif (pale rim outside).
-                if wider >= radius + 4 and not res["ambiguous"] and _pale_outside_strip(image, first, last):
-                    alt, _ = _side_line(image, first, last, wider, outward_only=True)
-                    obs = None if alt is None else _observe_print_rim(
-                        image, first, last, alt, minimum_transition=5, substrate=substrate,
-                    )
-                    if obs is not None:
-                        color, _ = obs
-                        af, al = _line_endpoints(first, last, alt)
-                        a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
-                        if a_opt is not None:
-                            rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
-                fitted.append((opt_line, opt_first, opt_last, inward, measured))
-            else:
-                if wider >= radius + 4 and not res["ambiguous"]:
-                    alt, _ = _side_line(image, start, end, wider, outward_only=True)
-                    obs = None if alt is None else _observe_print_rim(
-                        image, start, end, alt, minimum_transition=8, substrate=substrate,
-                    )
-                    if obs is not None:
-                        color, _ = obs
-                        af, al = _line_endpoints(start, end, alt)
-                        a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
-                        if a_opt is not None:
-                            rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
-                fallback = _optical_line_from_endpoints(start - 0.5 * inward, end - 0.5 * inward, inward)
-                fitted.append((fallback, start - 0.5 * inward, end - 0.5 * inward, inward, False))
-
-        # Promote coherent multi-side pale print rims (handles neighbor masks that started inside motif).
-        if len(rings) >= 2:
-            coherent = max(
-                (
-                    [idx for idx, (*_, col) in rings.items() if float(np.linalg.norm(col - seed)) <= 14.0]
-                    for *_, seed in rings.values()
-                ),
-                key=len,
-            )
-            if len(coherent) >= 2:
-                for idx in coherent:
-                    a_opt, af, al, _ = rings[idx]
-                    fitted[idx] = (a_opt, af, al, fitted[idx][3], True)
-
-        for side_idx, (opt_line, opt_first, opt_last, inward, measured) in enumerate(fitted):
-            if opt_line is not None:
-                edges.append(
-                    PeerOpticalEdge(
-                        line_optical=opt_line,
-                        start=opt_first.astype(np.float32),
-                        end=opt_last.astype(np.float32),
-                        inward=inward.astype(np.float32),
-                        peer_index=peer_index,
-                        side_index=side_idx,
-                        measured=measured,
-                    )
+        inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
+        line, res = _side_line(image, start, end, radius)
+        opt_line = None
+        measured = False
+        if line is not None:
+            # Undo the +0.5 inward pixel-center shift to obtain the exact optical crossing.
+            first, last = _line_endpoints(start, end, line)
+            opt_first = first - 0.5 * inward
+            opt_last = last - 0.5 * inward
+            opt_line = _optical_line_from_endpoints(opt_first, opt_last, inward)
+            measured = opt_line is not None
+            # Also check whether the peer's proposal started inside its motif (pale rim outside).
+            if wider >= radius + 4 and not res["ambiguous"] and _pale_outside_strip(image, first, last):
+                alt, _ = _side_line(image, first, last, wider, outward_only=True)
+                obs = None if alt is None else _observe_print_rim(
+                    image, first, last, alt, minimum_transition=5, substrate=substrate,
                 )
+                if obs is not None:
+                    color, _ = obs
+                    af, al = _line_endpoints(first, last, alt)
+                    a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
+                    if a_opt is not None:
+                        rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
+            fitted.append((opt_line, opt_first, opt_last, inward, measured))
+        else:
+            if wider >= radius + 4 and not res["ambiguous"]:
+                alt, _ = _side_line(image, start, end, wider, outward_only=True)
+                obs = None if alt is None else _observe_print_rim(
+                    image, start, end, alt, minimum_transition=8, substrate=substrate,
+                )
+                if obs is not None:
+                    color, _ = obs
+                    af, al = _line_endpoints(start, end, alt)
+                    a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
+                    if a_opt is not None:
+                        rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
+            fallback = _optical_line_from_endpoints(start - 0.5 * inward, end - 0.5 * inward, inward)
+            fitted.append((fallback, start - 0.5 * inward, end - 0.5 * inward, inward, False))
+
+    # Promote coherent multi-side pale print rims (handles neighbor masks that started inside motif).
+    if len(rings) >= 2:
+        coherent = max(
+            (
+                [idx for idx, (*_, col) in rings.items() if float(np.linalg.norm(col - seed)) <= 14.0]
+                for *_, seed in rings.values()
+            ),
+            key=len,
+        )
+        if len(coherent) >= 2:
+            for idx in coherent:
+                a_opt, af, al, _ = rings[idx]
+                fitted[idx] = (a_opt, af, al, fitted[idx][3], True)
+
+    for side_idx, (opt_line, opt_first, opt_last, inward, measured) in enumerate(fitted):
+        if opt_line is not None:
+            edges.append(
+                PeerOpticalEdge(
+                    line_optical=opt_line,
+                    start=opt_first.astype(np.float32),
+                    end=opt_last.astype(np.float32),
+                    inward=inward.astype(np.float32),
+                    peer_index=0,
+                    side_index=side_idx,
+                    measured=measured,
+                )
+            )
     return edges
 
 

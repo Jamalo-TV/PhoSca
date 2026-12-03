@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
@@ -23,9 +24,25 @@ async def create_album(
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(require_write_principal),
 ) -> Album:
-    album = Album(name=payload.name, description=payload.description, tenant_id=principal.tenant_id if principal else None)
+    return await create_album_record(payload, session, principal)
+
+
+async def create_album_record(
+    payload: AlbumCreate, session: AsyncSession, principal: Principal | None,
+    *, directory_path: str | None = None, output_directory: str | None = None, auto_scan: bool = False,
+) -> Album:
+    order_number = payload.order_number.zfill(4) if payload.order_number else None
+    album = Album(name=payload.name, description=payload.description, order_number=order_number,
+                  tenant_id=principal.tenant_id if principal else None, directory_path=directory_path,
+                  output_directory=output_directory, auto_scan=auto_scan)
     session.add(album)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        if order_number and await session.scalar(select(Album.id).where(Album.order_number == order_number)):
+            raise HTTPException(409, "Diese Auftragsnummer ist bereits vergeben.") from exc
+        raise
     session.add(
         AuditLog(
             entity_type="album",
@@ -41,12 +58,15 @@ async def create_album(
 
 @router.get("", response_model=list[AlbumStats])
 async def list_albums(
+    production: bool = False,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(get_principal),
 ) -> list[AlbumStats]:
     query = select(Album)
     if principal is not None:
         query = query.where(Album.tenant_id == principal.tenant_id)
+    if production:
+        query = query.where(Album.order_number.is_not(None)).order_by(Album.updated_at.desc())
     albums = (await session.scalars(query.order_by(Album.created_at.desc()))).all()
     results: list[AlbumStats] = []
     for album in albums:
@@ -64,6 +84,7 @@ async def list_albums(
             AlbumStats(
                 id=album.id,
                 name=album.name,
+                order_number=album.order_number,
                 description=album.description,
                 directory_path=album.directory_path,
                 status=album.status.value,
@@ -148,6 +169,7 @@ async def get_album(
         photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed)
     )
     return AlbumStats(
+        order_number=album.order_number,
         id=album.id,
         name=album.name,
         description=album.description,

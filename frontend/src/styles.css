@@ -937,13 +937,17 @@ pre {
   min-height: 96px;
 }
 
-.ordered-row img {
+.ordered-preview {
+  display: grid;
+  place-items: center;
   width: 84px;
   height: 72px;
-  object-fit: cover;
   border-radius: 6px;
   background: #e6eeeb;
+  overflow: hidden;
 }
+.ordered-preview > * { grid-area: 1 / 1; }
+.ordered-preview img { width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
 
 .ordered-meta {
   min-width: 0;

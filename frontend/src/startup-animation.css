@@ -1,0 +1,30 @@
+@font-face {
+  font-family: "Libre Baskerville";
+  src: url("./LibreBaskerville-Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+}
+
+html:has(.ps-startup) { overflow: hidden; }
+
+.ps-startup {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+}
+
+.ps-startup canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #f7f6f1;
+}
+
+.ps-startup span {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  background: #f7f6f1;
+  color: #1c3a29;
+  font: 700 clamp(2rem, 10vw, 6rem) "Libre Baskerville", Georgia, serif;
+}

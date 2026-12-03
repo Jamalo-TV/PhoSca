@@ -43,6 +43,7 @@ import {
   removePhotoDetection,
   reprocessPhoto,
   saveSegmentationTrainingLabels,
+  scanImageAccept,
   search,
   submitReviewEvent,
   uploadSegmentationTrainingImages,
@@ -50,6 +51,7 @@ import {
   uploadFiles,
 } from "./api.js";
 import { queueUpload, retryQueuedUploads } from "./offlineQueue.js";
+import { pageImage as pagePreviewUrl } from "./customerApi.js";
 import MobileApp from "./MobileApp.jsx";
 import { CropVariants, cropModeDescriptions, cropModeLabels, getCropModes } from "./CropVariants.jsx";
 import { PrintSizeFields, parsePrintSize, printSizeInputs } from "./PrintSizeFields.jsx";
@@ -355,7 +357,7 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
             <label className="icon-button text-button file-pick">
               <Upload size={16} />
               Select
-              <input type="file" accept="image/jpeg,image/png" multiple disabled={busy} onChange={(event) => {
+              <input type="file" accept={scanImageAccept} multiple disabled={busy} onChange={(event) => {
                 addFiles(event.target.files);
                 event.target.value = "";
               }} />
@@ -376,15 +378,16 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
           <EmptyState label="No images selected." />
         ) : (
           <div className="ordered-list">
-            {items.map((item, index) => (
+            {items.map((item, index) => {
+              const preview = item.pageId ? pagePreviewUrl(item.pageId) : item.previewUrl;
+              return (
               <div className="ordered-row" key={item.clientId}>
                 <span className="order-index">{index + 1}</span>
-                <img
-                  src={item.previewUrl}
-                  alt=""
-                  style={{ cursor: "pointer" }}
-                  onClick={() => setPreviewSrc(item.previewUrl)}
-                />
+                <span className="ordered-preview">
+                  <FileImage aria-hidden="true" />
+                  <img key={preview} src={preview} alt="" onError={(event) => { event.currentTarget.hidden = true; }}
+                    onClick={() => setPreviewSrc(preview)} />
+                </span>
                 <div className="ordered-meta">
                   <strong>{item.name}</strong>
                   <span>{fileSizeLabel(item.size)}</span>
@@ -394,7 +397,8 @@ function OrderedAnalyzer({ onAlbumReady, onOpenPhoto = () => {} }) {
                   <X size={16} />
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -576,7 +580,7 @@ function AlbumList({ albums, selectedAlbumId, pages = [], photos = [], onOpen, o
               <div className="album-page-strip">
                 {pages.map((page) => (
                   <div className="album-page-thumb" key={page.id}>
-                    <img src={`/api/v1/pages/${page.id}/image`} alt="" />
+                    <img src={pagePreviewUrl(page.id)} alt="" />
                     <span>{page.original_filename}</span>
                     {page.status === "review_needed" && (
                       <button type="button" className="status status-yellow review-link" onClick={() => onReview({ page_id: page.id, album_id: page.album_id })}>
@@ -668,7 +672,7 @@ function PageGrid({ albumId, pages, onAnalyze, onUpload, onSelectPage, selectedP
               onClick={() => onSelectPage(page.id)}
             >
               <div className="page-thumb">
-                <img src={`/api/v1/pages/${page.id}/image`} alt="" />
+                <img src={pagePreviewUrl(page.id)} alt="" />
               </div>
               <div className="page-meta">
                 <strong>{page.original_filename}</strong>
@@ -685,7 +689,7 @@ function PageGrid({ albumId, pages, onAnalyze, onUpload, onSelectPage, selectedP
           <Upload size={18} />
         </div>
         <div className="stack">
-          <input type="file" accept="image/jpeg,image/png" multiple onChange={(event) => setFiles([...event.target.files])} />
+          <input type="file" accept={scanImageAccept} multiple onChange={(event) => setFiles([...event.target.files])} />
           <button className="primary-button" type="button" disabled={!albumId || files.length === 0 || uploading} onClick={uploadSelected}>
             {uploading ? <Spin size={16} /> : <Upload size={16} />}
             Upload {files.length || ""}
@@ -1346,7 +1350,7 @@ function TrainingAnnotationView() {
           <label className="file-pick icon-button text-button">
             <Upload size={16} />
             Upload Images
-            <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => uploadImages(event.target.files)} />
+            <input type="file" accept={scanImageAccept} multiple onChange={(event) => uploadImages(event.target.files)} />
           </label>
           <button className="icon-button text-button" type="button" disabled={busy === "preparing"} onClick={prepareDataset}>
             {busy === "preparing" ? <Spin size={16} /> : <Check size={16} />}
@@ -1530,7 +1534,7 @@ function ReviewCanvas({ page, photos, onSaveBox, onAddPhoto, onRemovePhoto, onCo
     const image = new Image();
     image.onload = () => setPageImage({ pageId, image });
     image.onerror = () => setPageImage({ pageId, error: true });
-    image.src = `/api/v1/pages/${pageId}/image`;
+    image.src = pagePreviewUrl(pageId);
     return () => { image.onload = null; image.onerror = null; };
   }, [pageId]);
 
@@ -2187,7 +2191,7 @@ function CaptureView({ albumId, refresh }) {
           <h2>Batch</h2>
           <Upload size={18} />
         </div>
-        <input type="file" accept="image/jpeg,image/png" multiple onChange={(event) => setBatch([...batch, ...event.target.files])} />
+        <input type="file" accept={scanImageAccept} multiple onChange={(event) => setBatch([...batch, ...event.target.files])} />
         <button className="primary-button" type="button" disabled={!albumId || batch.length === 0} onClick={uploadBatch}>
           <Upload size={16} />
           Upload {batch.length}

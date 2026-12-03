@@ -1,10 +1,25 @@
 param(
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$Web
 )
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path $PSScriptRoot).Path
 Set-Location $root
+
+if (!$Web -and !$NoBrowser) {
+    $current = Join-Path $root "desktop/build/current-executable.txt"
+    $desktop = Join-Path $root "desktop/build/enterprise/PhoSca.exe"
+    if (Test-Path -LiteralPath $current) {
+        $desktop = Get-Content -LiteralPath $current -TotalCount 1
+    }
+    if (!(Test-Path -LiteralPath $desktop)) {
+        & (Join-Path $root "build_desktop.ps1")
+        $desktop = Get-Content -LiteralPath $current -TotalCount 1
+    }
+    Start-Process -FilePath $desktop
+    return
+}
 
 Write-Host "Starting PhoSca..." -ForegroundColor Cyan
 

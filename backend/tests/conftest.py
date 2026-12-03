@@ -9,16 +9,6 @@ from httpx import ASGITransport, AsyncClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-class FakeMagic:
-    @staticmethod
-    def from_buffer(content: bytes, mime: bool = True) -> str:
-        if content.startswith(b"\xff\xd8\xff"):
-            return "image/jpeg"
-        if content.startswith(b"\x89PNG\r\n\x1a\n"):
-            return "image/png"
-        return "application/octet-stream"
-
-
 @pytest.fixture
 def curved_motif_page():
     page = np.full((345, 500, 3), (67, 78, 70), np.uint8)
@@ -48,11 +38,9 @@ async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncGenera
     from app.config import get_settings
     from app.database import Base, dispose_engine, get_engine
     from app.models import Album  # noqa: F401
-    from app.utils import file_security
 
     await dispose_engine()
     get_settings.cache_clear()
-    monkeypatch.setattr(file_security, "magic", FakeMagic)
 
     engine = get_engine()
     async with engine.begin() as connection:

@@ -8,8 +8,12 @@ const https = process.env.PHOSCA_HTTP_DEV !== "true" && existsSync(resolve(certD
   ? { key: readFileSync(resolve(certDir, "phosca-key.pem")), cert: readFileSync(resolve(certDir, "phosca-cert.pem")) }
   : undefined;
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
+  build: mode === "desktop" ? {
+    copyPublicDir: false,
+    rolldownOptions: { input: resolve(import.meta.dirname, "enterprise.html") },
+  } : undefined,
   server: {
     host: "0.0.0.0",
     port: 5173,
@@ -24,4 +28,4 @@ export default defineConfig({
     port: 4173,
     https,
   },
-});
+}));

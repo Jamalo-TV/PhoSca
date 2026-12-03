@@ -10,6 +10,7 @@ silently mixed by segmentation and perspective correction.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -157,18 +158,25 @@ def normalized_polygon_overlap(
     if len(first_points) < 3 or len(second_points) < 3:
         return PolygonOverlap(0.0, 0.0, 0.0)
 
-    first_mask = np.zeros((raster_size, raster_size), dtype=np.uint8)
-    second_mask = np.zeros_like(first_mask)
-    cv2.fillPoly(first_mask, [np.rint(first_points).astype(np.int32)], 1)
-    cv2.fillPoly(second_mask, [np.rint(second_points).astype(np.int32)], 1)
-    first_area = int(first_mask.sum())
-    second_area = int(second_mask.sum())
+    raster = _cached_overlap_raster if raster_size == 256 else _overlap_raster
+    first_mask, first_area = raster(np.rint(first_points).astype(np.int32).tobytes(), raster_size)
+    second_mask, second_area = raster(np.rint(second_points).astype(np.int32).tobytes(), raster_size)
     if first_area == 0 or second_area == 0:
         return PolygonOverlap(0.0, 0.0, 0.0)
-    intersection = int(np.logical_and(first_mask, second_mask).sum())
+    intersection = cv2.countNonZero(cv2.bitwise_and(first_mask, second_mask))
     union = first_area + second_area - intersection
     return PolygonOverlap(
         iou=float(intersection / union) if union else 0.0,
         first_containment=float(intersection / first_area),
         second_containment=float(intersection / second_area),
     )
+
+
+def _overlap_raster(vertices: bytes, size: int) -> tuple[np.ndarray, int]:
+    points = np.frombuffer(vertices, dtype=np.int32).reshape(-1, 2)
+    mask = cv2.fillPoly(np.zeros((size, size), dtype=np.uint8), [points], 1)
+    mask.setflags(write=False)
+    return mask, cv2.countNonZero(mask)
+
+
+_cached_overlap_raster = lru_cache(maxsize=128)(_overlap_raster)

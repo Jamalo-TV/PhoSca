@@ -97,11 +97,14 @@ function planRestoration(tones, residuals, strength, neutral) {
   return { shift, range, smooth, noise, color: neutralCurves(neutral) };
 }
 
-function detectDamage(pixels, w, h, mask, noise, printRadius) {
-  const light = new Uint8Array(w * h);
-  for (let p = 0; p < light.length; p++) light[p] = luma(pixels[4*p], pixels[4*p+1], pixels[4*p+2]);
+function detectDamage(pixels, w, h, top, mask, noise, printRadius, scratch) {
+  const { light, candidates } = scratch;
+  const overlap = Math.max(0, Math.min(h, scratch.bottom-top)) * w;
+  if (overlap) light.copyWithin(0, (top-scratch.top)*w, (top-scratch.top)*w + overlap);
+  for (let p = overlap; p < w*h; p++) light[p] = luma(pixels[4*p], pixels[4*p+1], pixels[4*p+2]);
+  scratch.top = top;
+  scratch.bottom = top + h;
   const strong = Math.max(23, noise * 3.7), weak = Math.max(10, noise * 1.6);
-  const candidates = new Int8Array(w * h);
   const pending = [];
   const across = [1, w, w + 1, w - 1], along = [w, 1, w - 1, w + 1];
   for (let y = 4; y < h - 4; y++) {
@@ -257,14 +260,16 @@ function softDetail(pixels, i, width, noise) {
   return Math.max(-12, low-center, Math.min(12, high-center, gated));
 }
 
-function renderStrip(pixels, w, top, start, rows, plan, automatic, strokes, detail, printRadius) {
+function renderStrip(pixels, w, top, start, rows, plan, automatic, strokes, detail, printRadius, scratch) {
   const h = pixels.length / (4*w);
   let clean = pixels, repaired = 0;
   if (automatic || strokes.length) {
-    const mask = new Uint8Array(w*h);
-    if (automatic) detectDamage(pixels, w, h, mask, plan.noise, printRadius);
+    const mask = scratch.mask.subarray(0, w*h);
+    mask.fill(0);
+    if (automatic) detectDamage(pixels, w, h, top, mask, plan.noise, printRadius, scratch);
     markStrokes(mask, w, h, top, strokes);
-    clean = pixels.slice();
+    clean = scratch.clean.subarray(0, pixels.length);
+    clean.set(pixels);
     for (let y = Math.max(0, start-2); y < Math.min(h, start+rows+2); y++) {
       for (let x = 0; x < w; x++) {
         const p = y*w+x;
@@ -319,11 +324,20 @@ export function restorePhoto({ width, height, strength, automatic, strokes = [],
   const printRadius = Math.min(8, Math.round(Math.min(width, height) / 320));
   const maskReach = Math.max(4 + CONNECT_STEPS, 4 * printRadius);
   const halo = automatic || strokes.length ? REPAIR_REACH + maskReach + 2 : 2;
+  const scratchSize = width * Math.min(height, stripRows+2*halo);
+  const scratch = automatic || strokes.length ? {
+    mask: new Uint8Array(scratchSize),
+    clean: new Uint8ClampedArray(4*scratchSize),
+    light: automatic ? new Uint8Array(scratchSize) : null,
+    candidates: automatic ? new Int8Array(scratchSize) : null,
+    top: 0,
+    bottom: 0,
+  } : null;
   let repaired = 0, changed = 0;
   for (let y = 0; y < height; y += stripRows) {
     const rows = Math.min(stripRows, height-y), top = Math.max(0, y-halo);
     const pixels = read(top, Math.min(height, y+rows+halo)-top);
-    const part = renderStrip(pixels, width, top, y-top, rows, plan, automatic, strokes, detail, printRadius);
+    const part = renderStrip(pixels, width, top, y-top, rows, plan, automatic, strokes, detail, printRadius, scratch);
     write(part.output, y, rows);
     repaired += part.repaired; changed += part.changed;
     progress(15 + Math.round(80 * (y+rows)/height));

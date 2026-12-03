@@ -28,6 +28,7 @@ function Login({ onEnter, legacy, initialError }) {
         <Notice error>{error}</Notice><button className="ps-btn ps-primary" disabled={busy}>{busy ? <Spin /> : null}Open library<ArrowRight /></button>
       </form>
       {legacy && <button className="ps-legacy" disabled={busy} onClick={() => enter("Local library")}><BookOpen />Open existing local albums<ChevronRight /></button>}
+      <p><a className="ps-legacy" href="/enterprise"><ScanLine />Enterprise öffnen<ChevronRight /></a></p>
     </div><div className="ps-login-art"><img src="/album-still-life.webp" alt="An open paper album with a faded photograph of a sailboat on a mountain lake" /></div></div>
   </main>;
 }
@@ -142,7 +143,8 @@ function Workspace({ profile, onProfile, onExit }) {
       aria-controls="workspace-sidebar" onClick={() => setMenu(!menu)}>{menu ? <X /> : <Menu />}</button></header>
     <aside id="workspace-sidebar" className={`ps-sidebar ${menu ? "open" : ""}`}><div className="ps-sidebar-top"><Brand /></div>
       <nav className="ps-nav" aria-label="Main navigation">{Object.entries(sections).map(([key, { title: name, icon: Icon }]) =>
-        <a key={key} href={`#/${key}`} onClick={() => setMenu(false)} aria-current={key === view.section ? "page" : undefined}><Icon />{name}</a>)}</nav>
+        <a key={key} href={`#/${key}`} onClick={() => setMenu(false)} aria-current={key === view.section ? "page" : undefined}><Icon />{name}</a>)}
+        <a href="/enterprise"><ScanLine />Enterprise</a></nav>
       <div className="ps-history-side"><div className="ps-side-title"><a href="#/history" onClick={() => setMenu(false)}>Scan history</a>
         <a href="#/analyze" aria-label="New quick scan" title="New quick scan" onClick={() => setMenu(false)}><Plus /></a></div>
         {!scans.length && <p className="ps-side-hint">Your quick scans will appear here.</p>}

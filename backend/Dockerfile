@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmagic1 libpq5 libxcb1 libgl1 libglib2.0-0 curl \
+    && apt-get install -y --no-install-recommends libpq5 libxcb1 libgl1 libglib2.0-0 curl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --gid 1000 app && adduser --disabled-password --gecos "" --uid 1000 --gid 1000 app

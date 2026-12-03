@@ -12,13 +12,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.core.auth import Principal, album_for_principal, require_profile
+from app.core.auth import Principal, album_for_principal, get_principal, require_profile, require_write_principal
 from app.core.rate_limit import limiter
 from app.database import get_async_session
 from app.models import Album, AlbumStatus, ExtractedPhoto, Page, PageStatus
 from app.services.deletion import delete_page_with_assets
 from app.services.downloads import stream_zip
-from app.services.library import album_contents, customer_files, describe_page
+from app.services.library import album_contents, customer_files, describe_page, describe_production_page, production_files
 from app.services.pipeline import process_pages_serialized
 from app.services.uploads import save_page_uploads
 from app.tasks.pipeline import process_pages_task
@@ -36,7 +36,8 @@ async def library(session: AsyncSession = Depends(get_async_session), principal:
     count = select(func.count(ExtractedPhoto.id)).where(*saved_photos).scalar_subquery()
     first_photo = (select(ExtractedPhoto.id).where(*saved_photos).order_by(ExtractedPhoto.created_at, ExtractedPhoto.id)
                    .limit(1).scalar_subquery())
-    rows = await session.execute(select(Album, first_page, first_photo, count).where(Album.tenant_id == principal.tenant_id)
+    rows = await session.execute(select(Album, first_page, first_photo, count).where(
+                                 Album.tenant_id == principal.tenant_id, Album.order_number.is_(None))
                                  .order_by(Album.updated_at.desc(), Album.created_at.desc(), Album.id))
     return [{"id": album.id, "name": album.name, "kind": album.kind, "updated_at": album.updated_at,
              "page_count": album.total_pages, "photo_count": photos, "cover_page": cover, "cover_photo": first}
@@ -58,12 +59,28 @@ async def quick_scan(
     return {"id": album.id}
 
 
+async def open_collection(session: AsyncSession, album_id: UUID, principal: Principal) -> Album:
+    if principal.username is not None:
+        return await album_for_principal(session, album_id, principal)
+    album = await session.scalar(select(Album).where(
+        Album.id == album_id, Album.tenant_id == principal.tenant_id, Album.order_number.is_not(None),
+    ))
+    if album is None:
+        raise HTTPException(401, "Sign in to open your library.")
+    return album
+
+
 @router.get("/{album_id}")
 async def collection(
-    album_id: UUID, session: AsyncSession = Depends(get_async_session), principal: Principal = Depends(require_profile),
+    album_id: UUID, session: AsyncSession = Depends(get_async_session), principal: Principal = Depends(get_principal),
     settings: Settings = Depends(get_settings),
 ):
-    album = await album_for_principal(session, album_id, principal)
+    album = await open_collection(session, album_id, principal)
+    if album.order_number is not None:
+        pages, photos = await album_contents(session, album.id, include_rejected=True)
+        return {"id": album.id, "name": album.name, "order_number": album.order_number, "description": album.description,
+                "pages": [{**describe_production_page(page, photos[page.id], settings)[0], "number": number}
+                          for number, page in enumerate(pages, 1)]}
     pages, photos = await album_contents(session, album.id)
     return {"id": album.id, "name": album.name, "kind": album.kind,
             "pages": [describe_page(page, photos[page.id], settings) for page in pages]}
@@ -72,12 +89,15 @@ async def collection(
 @router.post("/{album_id}/scan", status_code=202)
 async def scan_uploaded_pages(
     album_id: UUID, background_tasks: BackgroundTasks, session: AsyncSession = Depends(get_async_session),
-    principal: Principal = Depends(require_profile), settings: Settings = Depends(get_settings),
+    principal: Principal = Depends(require_write_principal), settings: Settings = Depends(get_settings),
+    page_id: UUID | None = None, only_uploaded: bool = False,
 ):
-    album = await album_for_principal(session, album_id, principal)
-    pages = (await session.scalars(select(Page).where(
-        Page.album_id == album.id, Page.status.in_((PageStatus.uploaded, PageStatus.failed)),
-    ).order_by(Page.created_at, Page.id).with_for_update())).all()
+    album = await open_collection(session, album_id, principal)
+    eligible = (PageStatus.uploaded,) if only_uploaded else (PageStatus.uploaded, PageStatus.failed)
+    query = select(Page).where(Page.album_id == album.id, Page.status.in_(eligible))
+    if page_id is not None:
+        query = query.where(Page.id == page_id)
+    pages = (await session.scalars(query.order_by(Page.created_at, Page.id).with_for_update())).all()
     if not pages:
         return {"queued": 0}
     for page in pages:
@@ -98,7 +118,7 @@ async def scan_uploaded_pages(
 
 
 async def collection_page(session, album_id, page_id, principal):
-    album = await album_for_principal(session, album_id, principal)
+    album = await open_collection(session, album_id, principal)
     page = await session.scalar(select(Page).where(Page.id == page_id, Page.album_id == album.id).with_for_update())
     if page is None:
         raise HTTPException(404, "Page not found.")
@@ -112,17 +132,19 @@ class PageCheck(BaseModel):
 @router.post("/{album_id}/pages/{page_id}/check")
 async def keep_page(
     album_id: UUID, page_id: UUID, payload: PageCheck, session: AsyncSession = Depends(get_async_session),
-    principal: Principal = Depends(require_profile), settings: Settings = Depends(get_settings),
+    principal: Principal = Depends(require_write_principal), settings: Settings = Depends(get_settings),
 ):
-    _, page = await collection_page(session, album_id, page_id, principal)
+    album, page = await collection_page(session, album_id, page_id, principal)
     photos = (await session.scalars(select(ExtractedPhoto).where(
         ExtractedPhoto.page_id == page.id, ExtractedPhoto.active_detection(),
     ).order_by(ExtractedPhoto.created_at, ExtractedPhoto.id))).all()
     result = describe_page(page, photos, settings)
     if result["state"] not in {"check", "ready"} or result["revision"] != payload.revision:
-        raise HTTPException(409, "This page has changed. Reopen it to check the latest photos.")
+        raise HTTPException(409, "Die Seite wurde geändert. Öffne sie erneut, um die aktuellen Fotos zu prüfen."
+                            if album.order_number else "This page has changed. Reopen it to check the latest photos.")
     if any(not photo["image"] for photo in result["photos"]):
-        raise HTTPException(409, "Adjust or remove the empty outline before keeping this page.")
+        raise HTTPException(409, "Korrigiere oder entferne den leeren Rahmen, bevor du die Seite freigibst."
+                            if album.order_number else "Adjust or remove the empty outline before keeping this page.")
     page.processing_metadata = {**(page.processing_metadata or {}), "customer_checked": result["revision"]}
     await session.commit()
     return {"state": "ready"}
@@ -137,6 +159,19 @@ async def remove_page(
     await session.refresh(album, with_for_update=True)
     await delete_page_with_assets(session, album, page, settings)
     return Response(status_code=204)
+
+
+@router.get("/{album_id}/export")
+async def export_production(
+    album_id: UUID, session: AsyncSession = Depends(get_async_session), principal: Principal = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
+):
+    album = await open_collection(session, album_id, principal)
+    if album.order_number is None:
+        raise HTTPException(404, "Auftrag nicht gefunden.")
+    files = await production_files(session, album, settings)
+    return StreamingResponse(stream_zip(files), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{album.order_number}_PhoSca.zip"'})
 
 
 @router.get("/{album_id}/download/{kind}")

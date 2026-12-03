@@ -1,22 +1,30 @@
-import importlib
+from asyncio import to_thread
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Any
+from pathlib import Path
+from struct import error as StructError
 
 from fastapi import HTTPException, UploadFile, status
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
+from app.utils.image_formats import RASTER_FORMATS, open_scan_image
 from app.utils.image_frames import primary_frame_policy
 
-try:
-    magic: Any = importlib.import_module("magic")
-except ImportError:  # pragma: no cover - production images install python-magic.
-    magic = None
-
-
-ALLOWED_MIME_TYPES = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
+MIME_ALIASES = {
+    "image/apng": "image/png",
+    "image/heif": "image/heic",
+    "image/jpg": "image/jpeg",
+    "image/jpx": "image/jp2",
+    "image/pjpeg": "image/jpeg",
+    "image/tif": "image/tiff",
+    "image/vnd.microsoft.icon": "image/x-icon",
+    "image/x-bmp": "image/bmp",
+    "image/x-ms-bmp": "image/bmp",
+    "image/x-photoshop": "image/vnd.adobe.photoshop",
+    "image/x-png": "image/png",
+    "image/x-portable-bitmap": "image/x-portable-anymap",
+    "image/x-portable-graymap": "image/x-portable-anymap",
+    "image/x-portable-pixmap": "image/x-portable-anymap",
 }
 
 
@@ -29,27 +37,28 @@ class ValidatedUpload:
     decode_metadata: dict
 
 
-def inspect_image_content(content: bytes, *, max_image_pixels: int, max_image_frames: int) -> dict:
+def inspect_image_content(content: bytes, *, max_image_pixels: int, max_image_frames: int, extension: str = "") -> dict:
     """Decode-verify an upload before persisting it.
 
     The primary SDR image of a JPEG with an HDR gain map counts as one page.
     """
     try:
-        with Image.open(BytesIO(content)) as probe:
+        with open_scan_image(BytesIO(content), extension=extension, max_pixels=max_image_pixels) as probe:
             image_format = probe.format
             width, height = probe.size
-            frames = int(getattr(probe, "n_frames", 1))
-            orientation = int(probe.getexif().get(274, 1))
             if width < 1 or height < 1 or width * height > max_image_pixels:
                 raise ValueError("image dimensions exceed the configured pixel limit")
             frame_policy = primary_frame_policy(probe)
+            frames = int(getattr(probe, "n_frames", 1))
             if max_image_frames < 1:
                 raise ValueError("multi-frame images are not supported")
+            orientation = int(probe.getexif().get(274, 1))
             # Force a real decode, rather than only checking container headers.
-            probe.seek(0)
-            decoded = ImageOps.exif_transpose(probe)
-            decoded.load()
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
+            with ImageOps.exif_transpose(probe) as decoded:
+                decoded.load()
+                icc_profile_present = bool(decoded.info.get("icc_profile"))
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError, TypeError,
+            OverflowError, RuntimeError, EOFError, IndexError, StructError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid image upload: {exc}") from exc
     return {
         "format": image_format,
@@ -59,7 +68,7 @@ def inspect_image_content(content: bytes, *, max_image_pixels: int, max_image_fr
         "frames": frames,
         "frame_policy": frame_policy,
         "exif_orientation": orientation,
-        "icc_profile_present": bool(getattr(decoded, "info", {}).get("icc_profile")),
+        "icc_profile_present": icc_profile_present,
     }
 
 
@@ -74,10 +83,36 @@ def validate_original_filename(filename: str | None) -> str:
     return stripped[:255]
 
 
-def detect_mime_type(content: bytes) -> str:
-    if magic is None:
-        raise RuntimeError("python-magic is required for upload MIME validation.")
-    return magic.from_buffer(content[:4096], mime=True)
+def validate_image_upload(
+    content: bytes,
+    original_filename: str,
+    *,
+    max_image_pixels: int,
+    max_image_frames: int,
+    claimed_mime_type: str | None = None,
+) -> ValidatedUpload:
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
+    suffix = Path(original_filename).suffix.lower()
+    metadata = inspect_image_content(
+        content, max_image_pixels=max_image_pixels, max_image_frames=max_image_frames, extension=suffix,
+    )
+    image_format = metadata["format"]
+    if image_format == "RAW":
+        mime_type, extension = "application/octet-stream", suffix
+    else:
+        mime_type, extensions = RASTER_FORMATS[image_format]
+        extension = extensions[0]
+    claimed = (claimed_mime_type or "").partition(";")[0].strip().lower()
+    matching_raw_mime = image_format == "RAW" and (
+        claimed in {"image/tiff", "image/x-raw", "image/x-dcraw"}
+        or (claimed.startswith("image/x-") and claimed.split("-")[-1] == suffix[1:])
+    )
+    if claimed not in {"", "application/octet-stream"} and MIME_ALIASES.get(claimed, claimed) != mime_type and not matching_raw_mime:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="File MIME type does not match its content."
+        )
+    return ValidatedUpload(original_filename, content, mime_type, extension, metadata)
 
 
 async def read_and_validate_upload(
@@ -109,32 +144,11 @@ async def read_and_validate_upload(
             )
         chunks.append(chunk)
 
-    content = b"".join(chunks)
-    if not content:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
-
-    detected_mime_type = detect_mime_type(content)
-    if detected_mime_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only JPEG and PNG uploads are allowed.")
-
-    claimed_mime_type = upload.content_type
-    if claimed_mime_type and claimed_mime_type != detected_mime_type:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="File MIME type does not match its content."
-        )
-
-    decode_metadata = inspect_image_content(
-        content,
+    validated = await to_thread(
+        validate_image_upload,
+        b"".join(chunks), original_filename,
         max_image_pixels=max_image_pixels,
         max_image_frames=max_image_frames,
+        claimed_mime_type=upload.content_type,
     )
-    return (
-        ValidatedUpload(
-            original_filename=original_filename,
-            content=content,
-            mime_type=detected_mime_type,
-            extension=ALLOWED_MIME_TYPES[detected_mime_type],
-            decode_metadata=decode_metadata,
-        ),
-        current_request_size,
-    )
+    return validated, current_request_size

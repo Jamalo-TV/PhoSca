@@ -1,8 +1,11 @@
 import json
+from io import BytesIO
 from urllib.parse import quote
 
 import cv2
 import numpy as np
+import pytest
+from PIL import Image
 
 
 def png_bytes() -> bytes:
@@ -15,14 +18,18 @@ def png_bytes() -> bytes:
     return encoded.tobytes()
 
 
-async def test_segmentation_training_upload_and_save_labels(client) -> None:
+@pytest.mark.parametrize("image_format", ["PNG", "TIFF"])
+async def test_segmentation_training_upload_and_save_labels(client, image_format) -> None:
     response = await client.get("/api/v1/training/segmentation")
     assert response.status_code == 200
     assert response.json()["images"] == []
 
+    source = BytesIO()
+    with Image.open(BytesIO(png_bytes())) as image:
+        image.save(source, format=image_format, **({"compression": "tiff_lzw"} if image_format == "TIFF" else {}))
     upload = await client.post(
         "/api/v1/training/segmentation/images",
-        files=[("files", ("training-page.png", png_bytes(), "image/png"))],
+        files=[("files", (f"training-page.{image_format.lower()}", source.getvalue(), f"image/{image_format.lower()}"))],
     )
     assert upload.status_code == 201, upload.text
     image = upload.json()["images"][0]

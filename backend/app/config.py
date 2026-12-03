@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     )
     paddleocr_model_path: Path = Field(default=Path("/app/models/paddleocr/"), alias="PADDLEOCR_MODEL_PATH")
     paddleocr_language: str = Field(default="en", alias="PADDLEOCR_LANGUAGE")
+    enable_paddle_ocr: bool = Field(default=True, alias="ENABLE_PADDLE_OCR")
     enable_llm_fallback: bool = Field(default=False, alias="ENABLE_LLM_FALLBACK")
     llm_model_path: Path = Field(default=Path("/app/models/llava-phi3/"), alias="LLM_MODEL_PATH")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")

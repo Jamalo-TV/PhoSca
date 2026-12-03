@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
+from app.utils.image_formats import open_scan_image
 from app.utils.image_frames import primary_frame_policy
 
 
@@ -56,7 +57,7 @@ def _working_rgb(image: Image.Image) -> tuple[np.ndarray, dict]:
     return np.asarray(image), metadata
 
 
-def load_image_with_metadata(path: Path | BinaryIO) -> tuple[np.ndarray, dict]:
+def load_image_with_metadata(path: Path | BinaryIO, *, extension: str = "") -> tuple[np.ndarray, dict]:
     """Decode one canonical, orientation-corrected sRGB working image.
 
     The original bytes remain immutable in storage; this function only defines
@@ -64,7 +65,7 @@ def load_image_with_metadata(path: Path | BinaryIO) -> tuple[np.ndarray, dict]:
     explicit so camera profiles do not silently alter segmentation metrics.
     """
     try:
-        with Image.open(path) as source:
+        with open_scan_image(path, extension=extension) as source:
             frame_policy = primary_frame_policy(source)
             source_mode = source.mode
             source_bands = list(source.getbands())
@@ -110,8 +111,8 @@ def load_image_with_metadata(path: Path | BinaryIO) -> tuple[np.ndarray, dict]:
     }
 
 
-def load_image(path: Path | BinaryIO) -> np.ndarray:
-    image, _ = load_image_with_metadata(path)
+def load_image(path: Path | BinaryIO, *, extension: str = "") -> np.ndarray:
+    image, _ = load_image_with_metadata(path, extension=extension)
     return image
 
 

@@ -41,7 +41,9 @@ async def current_profile(
 ):
     legacy = False
     if principal.key_id is None:
-        legacy = bool(await session.scalar(select(Album.id).where(Album.tenant_id.is_(None)).limit(1)))
+        legacy = bool(await session.scalar(select(Album.id).where(
+            Album.tenant_id.is_(None), Album.order_number.is_(None),
+        ).limit(1)))
     tenant = await session.get(Tenant, principal.tenant_id) if principal.username and principal.tenant_id else None
     return {**profile_details(principal.username, tenant), "has_local_library": legacy}
 

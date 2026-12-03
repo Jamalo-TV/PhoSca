@@ -17,7 +17,7 @@ from app.database import get_async_session
 from app.models import AuditLog, ExtractedPhoto, OCRResult, Page, PageStatus, PhotoStatus, ProcessingRun, StageRun
 from app.pipeline.decisions import is_reviewed_non_print
 from app.pipeline.exif import read_display_exif
-from app.pipeline.image_ops import normalized_box_to_pixels
+from app.pipeline.image_ops import load_image, normalized_box_to_pixels
 from app.pipeline.perspective import validate_review_quads
 from app.pipeline.presets import available_presets
 from app.pipeline.variants import (
@@ -36,6 +36,7 @@ from app.services.pipeline import (
     persistence_task_logic,
     perspective_correction_task_logic,
 )
+from app.utils.image_formats import open_scan_image
 
 router = APIRouter(prefix="/api/v1", tags=["photos"])
 
@@ -84,6 +85,16 @@ def _thumbnail(path: Path) -> Response:
         thumb = ImageOps.exif_transpose(image).convert("RGB")
         output = BytesIO()
         thumb.save(output, format="JPEG", quality=80)
+    return Response(output.getvalue(), media_type="image/jpeg")
+
+
+def _scan_preview(path: Path, thumbnail: bool) -> Response:
+    pixels = load_image(path)
+    with Image.fromarray(pixels[:, :, ::-1]) as image:
+        if thumbnail:
+            image.thumbnail((480, 480))
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=80 if thumbnail else 95)
     return Response(output.getvalue(), media_type="image/jpeg")
 
 
@@ -249,11 +260,14 @@ async def get_page_image(
     thumbnail: bool = False,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(get_principal),
-) -> FileResponse:
+) -> Response:
     page = await _page_for_principal(session, page_id, principal)
     path = Path(page.storage_path)
     if not path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file not found.")
+    suffix = path.suffix.lower()
+    if (preview or thumbnail) and suffix not in {".jpg", ".jpeg", ".png"}:
+        return await to_thread(_scan_preview, path, thumbnail)
     if thumbnail:
         return await to_thread(_thumbnail, path)
     return FileResponse(
@@ -310,8 +324,8 @@ async def add_photo_detection(
             return photo
         return await _save_photo_geometry(session, photo, payload, settings, principal)
     photo = ExtractedPhoto(
-        id=photo_id, page_id=page.id, album_id=page.album_id, storage_path="", bounding_box={},
-        enhancement_applied={}, status=PhotoStatus.pending, geometry_valid=False,
+        id=photo_id, page_id=page.id, album_id=page.album_id, created_at=datetime.now(timezone.utc),
+        storage_path="", bounding_box={}, enhancement_applied={}, status=PhotoStatus.pending, geometry_valid=False,
     )
     session.add(photo)
     session.add(AuditLog(entity_type="photo", entity_id=photo_id, action="detection_added", details={"page_id": str(page_id)}))
@@ -363,7 +377,7 @@ async def _save_photo_geometry(
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo source page not found.")
     try:
-        with Image.open(page.storage_path) as source:
+        with open_scan_image(Path(page.storage_path)) as source:
             width, height = source.size
             if source.getexif().get(274) in {5, 6, 7, 8}:
                 width, height = height, width
