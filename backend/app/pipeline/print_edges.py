@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import combinations
 
 import cv2
 import numpy as np
 
 from app.pipeline.edge_ownership import (
+    PageMeasurementCache,
     PageSubstrateModel,
     PeerOpticalEdge,
     bgr_image_to_lab_float32,
@@ -20,6 +22,68 @@ from app.pipeline.edge_ownership import (
 )
 
 PRINT_EDGE_CONFIRMATION_REQUIRED = "PRINT_EDGE_CONFIRMATION_REQUIRED"
+_boundary_cache = PageMeasurementCache()
+_corner_cache = PageMeasurementCache()
+
+
+def _uninterrupted_rays(backing: np.ndarray) -> np.ndarray:
+    crossed = np.logical_or.accumulate((backing[:, :-1] & backing[:, 1:])[:, ::-1], axis=1)[:, ::-1]
+    return ~np.pad(crossed[:, 3:], ((0, 0), (0, 1)))
+
+
+def _directed_stock_peaks(
+    lab: np.ndarray, coordinates: np.ndarray, valid: np.ndarray, offsets: np.ndarray,
+    substrate: PageSubstrateModel | None, rim: np.ndarray | None, outward_only: bool,
+) -> np.ndarray:
+    """Orient tight optical collars and stop outward rays at the first resolved backing."""
+    if substrate is not None and substrate.available:
+        background = substrate.predict(coordinates)
+        tolerance = substrate.tolerance()
+    else:
+        exterior = lab[:, :3]
+        background = np.median(exterior, axis=(0, 1))
+        spread = np.percentile(np.linalg.norm(exterior - background, axis=2), 80)
+        if spread > 10.5:
+            return np.zeros((len(lab), lab.shape[1] - 3), dtype=bool)
+        tolerance = max(1.8, spread)
+    residual = lab - background
+    outside = .5 * (residual[:, :-3] + residual[:, 1:-2])
+    inside = .5 * (residual[:, 2:-1] + residual[:, 3:])
+    valid_span = valid[:, :-3] & valid[:, 3:]
+    eligible = (np.linalg.norm(outside, axis=2) + .8 < np.linalg.norm(inside, axis=2)) & valid_span
+    if rim is None:
+        collar = (-5 <= offsets) & (offsets <= -2) if outward_only else (2 <= offsets) & (offsets <= 5)
+        samples = lab[:, collar][valid[:, collar]]
+        if len(samples):
+            color = np.median(samples, axis=0)
+            if np.percentile(np.linalg.norm(samples - color, axis=1), 80) <= 4.5:
+                rim = color
+    if rim is not None:
+        vector = rim - (background[:, 1:-2] if background.ndim == 3 else background)
+        squared = np.sum(vector * vector, axis=-1)
+        reliable = squared >= max(2.5, tolerance * 1.5) ** 2
+        polarity = ((np.sum(inside * vector, axis=2) >= .75 * squared)
+                    & (np.sum(outside * vector, axis=2) <= .25 * squared))
+        if outward_only:
+            # At a contact the adjoining material can be a second paper tone. It must
+            # form its own plateau and the outward ray must still be free of backing.
+            local = np.take(lab, np.maximum(np.arange(lab.shape[1] - 3) - 1, 0), axis=1)
+            local_vector = rim - local
+            d2 = np.sum(local_vector ** 2, axis=2)
+            local_out = .5 * (lab[:, :-3] + lab[:, 1:-2]) - local
+            local_in = .5 * (lab[:, 2:-1] + lab[:, 3:]) - local
+            contact_plateau = ((np.linalg.norm(outside, axis=2) > 2 * tolerance) & (d2 >= 8 ** 2)
+                               & (np.linalg.norm(local_out, axis=2) <= 4.5)
+                               & (np.sum(local_out * local_vector, axis=2) <= .25 * d2)
+                               & (np.sum(local_in * local_vector, axis=2) >= .75 * d2)) & valid_span
+            eligible |= contact_plateau
+            polarity |= contact_plateau
+        eligible &= ~reliable | polarity
+        if outward_only:
+            broken = valid & (offsets <= -2) & (np.linalg.norm(lab - rim, axis=2) > 13)
+            eligible &= _uninterrupted_rays(broken)
+    backing = valid & (offsets <= 0) & (np.linalg.norm(residual, axis=2) <= tolerance)
+    return eligible & _uninterrupted_rays(backing)
 
 
 def _side_line(
@@ -32,6 +96,8 @@ def _side_line(
     own_rim_lab: np.ndarray | None = None,
     substrate_outer_only: bool = False,
     max_slope: float = 0.13,
+    material_directed: bool = False,
+    central_span: bool = False,
 ) -> tuple[np.ndarray | None, dict]:
     length = float(np.linalg.norm(end - start))
     along = (end - start) / length
@@ -44,7 +110,7 @@ def _side_line(
     coordinates = start + positions[:, None, None] * along + offsets[None, :, None] * inward
     valid = ((coordinates >= 0) & (coordinates <= np.array(image.shape[1::-1]) - 1)).all(axis=2)
     colors = cv2.remap(image, coordinates[:, :, 0].copy(), coordinates[:, :, 1].copy(), cv2.INTER_LINEAR)
-    if allow_faint_step or substrate_outer_only:
+    if allow_faint_step or substrate_outer_only or outward_only or material_directed or rim_color is not None:
         lab = bgr_image_to_lab_float32(colors)
     else:
         lab = cv2.cvtColor(colors, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -60,6 +126,10 @@ def _side_line(
         peaks &= offsets[1:-2] < -3
     if min_offset is not None:
         peaks &= opt_positions > min_offset
+    directed_stock = None
+    if outward_only or material_directed:
+        directed_stock = _directed_stock_peaks(lab, coordinates, valid, offsets, substrate, own_rim_lab, outward_only)
+        peaks &= directed_stock
     if allow_faint_step and substrate is not None and substrate.available:
         # Require a directed substrate-to-print transition so an inward rescue never
         # skips past the faint outer paper edge onto a higher-contrast inner motif edge.
@@ -89,6 +159,8 @@ def _side_line(
             p_peaks &= offsets[1:-2] < -3
         if min_offset is not None:
             p_peaks &= opt_positions > min_offset
+        if directed_stock is not None:
+            p_peaks &= directed_stock
         if substrate is not None and substrate.available:
             bg_pred = substrate.predict(coordinates[:, 1:-2, :])
             tol = substrate.tolerance()
@@ -131,10 +203,16 @@ def _side_line(
         # Verify which side of a transition belongs to the paper of this print.
         # Blur and a cast-shadow boundary can otherwise outscore the print edge.
         distance = np.linalg.norm(lab - rim_color, axis=2)
-        inside = (distance[:, 3:-1] <= 13) & (distance[:, 4:] <= 13)
-        outside = (distance[:, 1:-3] > 7) & (distance[:, :-4] > 7)
-        peaks[:, :-1] &= inside & outside & valid[:, 4:] & valid[:, :-4]
-        peaks[:, -1] = False
+        if not (allow_faint_step and material_directed):
+            inside = (distance[:, 3:-1] <= 13) & (distance[:, 4:] <= 13)
+            outside = (distance[:, 1:-3] > 7) & (distance[:, :-4] > 7)
+            peaks[:, :-1] &= inside & outside & valid[:, 4:] & valid[:, :-4]
+            peaks[:, -1] = False
+        if substrate is not None and substrate.available:
+            backing = valid & (offsets <= 0) & (substrate.distance(lab, coordinates) <= substrate.tolerance())
+            peaks &= _uninterrupted_rays(backing)
+        anchor = np.median(distance[:, (offsets >= -3) & (offsets <= -1)], axis=1) <= 10.
+        peaks &= ~anchor[:, None] | _uninterrupted_rays(valid & (offsets <= -2) & (distance > 13))
     strengths = np.where(peaks, middle, 0)
     # Keep competing peaks separate until a line has been supported across the side.
     top_k = 8 if (out_radius + in_radius) > 55 else 4
@@ -145,6 +223,10 @@ def _side_line(
     subpixel = np.divide(0.5 * (left - right), curvature, out=np.zeros_like(center), where=curvature < -1e-3)
     distances = offsets[columns] + 0.5 + np.clip(subpixel, -0.5, 0.5)
     usable = peaks[rows, columns - 1]
+    full_positions, full_distances, full_usable = positions, distances, usable
+    if central_span:
+        span = (positions >= .15 * length) & (positions <= .85 * length)
+        positions, distances, usable, center = positions[span], distances[span], usable[span], center[span]
     evidence = {"support": 0.0, "ambiguous": False, "corner_support": None,
                 "maximum_residual_px": None, "search_radius_px": max(out_radius, in_radius)}
     if np.mean(usable.any(axis=1)) < 0.55:
@@ -203,6 +285,8 @@ def _side_line(
             # One end can be inferred when matching paper hides a seam between prints.
             distributed |= ((covered >= 0.78) & (coverage[:, 1:3].min(axis=1) >= 0.8)
                             & (coverage[:, [0, 3]].max(axis=1) >= 0.8))
+        if central_span:
+            distributed = (covered >= .85) & (coverage.min(axis=1) >= .70)
         quality[batch] = np.where(distributed, score, -1.0)
     winner = int(np.argmax(quality))
     evidence["support"] = round(float(support[winner]), 4)
@@ -220,18 +304,23 @@ def _side_line(
     delta = np.where(usable, np.abs(winning_line[:, None] - distances), np.inf)
     nearest = distances[np.arange(len(positions)), delta.argmin(axis=1)]
     chosen = delta.min(axis=1) <= 1.1
-    corner_span = int(np.ceil(0.12 * len(chosen)))
-    start_support = round(float(chosen[:corner_span].mean()), 4)
-    end_support = round(float(chosen[-corner_span:].mean()), 4)
-    evidence.update(corner_support=min(start_support, end_support), start_support=start_support, end_support=end_support)
     fitted = np.column_stack([positions[chosen], nearest[chosen]]).astype(np.float32)
     vx, vy, x0, y0 = cv2.fitLine(fitted, cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
     slope = vy / vx
     origin = y0 - slope * x0
     residuals = np.abs(fitted[:, 1] - origin - slope * fitted[:, 0])
     evidence["maximum_residual_px"] = round(float(residuals.max()), 4)
-    if np.percentile(residuals, 90) > 1.05:
+    p90 = float(np.percentile(residuals, 90))
+    if p90 > 1.05:
         return None, evidence
+    evidence["residual_p90_px"] = round(p90, 4)
+    if central_span:
+        evidence["central_span"] = True
+        chosen = np.any(full_usable & (np.abs(origin + slope * full_positions[:, None] - full_distances) <= 1.1), axis=1)
+    corner_span = int(np.ceil(0.12 * len(chosen)))
+    start_support = round(float(chosen[:corner_span].mean()), 4)
+    end_support = round(float(chosen[-corner_span:].mean()), 4)
+    evidence.update(corner_support=min(start_support, end_support), start_support=start_support, end_support=end_support)
     # The transition is measured between pixels. Start at the first print pixel center.
     first = start + inward * (origin + 0.5)
     last = end + inward * (origin + length * slope + 0.5)
@@ -239,11 +328,81 @@ def _side_line(
     return line / np.linalg.norm(line[:2]), evidence
 
 
+def _outer_side_line(
+    image: np.ndarray, start: np.ndarray, end: np.ndarray, radius: int, substrate: PageSubstrateModel | None,
+    *, outward_only: bool = False,
+) -> tuple[np.ndarray | None, dict]:
+    line, evidence = _side_line(image, start, end, radius, outward_only=outward_only, substrate=substrate)
+    if line is not None:
+        return line, evidence
+    directed = None
+    if evidence["ambiguous"] and not outward_only:
+        directed, fit = _side_line(image, start, end, radius, substrate=substrate, material_directed=True)
+    line, central = _side_line(image, start, end, radius, outward_only=outward_only, substrate=substrate,
+                               central_span=True, allow_faint_step=outward_only)
+    if line is not None and (outward_only or directed is not None and np.max(np.abs(
+        np.asarray(_line_endpoints(start, end, line)) @ directed[:2] + directed[2])) <= 1.1):
+        return line, {**central, "pass1_ambiguous": evidence["ambiguous"]}
+    if directed is not None:
+        return directed, {**fit, "pass1_ambiguous": True}
+    if line is not None and not outward_only:
+        a, b = _line_endpoints(start, end, line)
+        checked, _ = _side_line(image, a, b, 2, substrate=substrate, material_directed=True)
+        if (checked is not None and np.max(np.abs(np.array([a, b]) @ checked[:2] + checked[2])) <= 1.1
+                and _continuous_outward_stock(image, start, end, line, substrate)):
+            return line, {**central, "pass1_ambiguous": evidence["ambiguous"]}
+    return None, evidence
+
+
+def _paper_stock(color: np.ndarray) -> bool:
+    return color[0] >= 155 and 116 <= color[1] <= 148 and 112 <= color[2] <= 168
+
+
+def _native_stock_line(image, start, end, line, evidence):
+    # Captions and adjoining prints can interrupt a stock collar while leaving its optical seam visible.
+    if evidence["support"] < .85 or evidence["corner_support"] < .85:
+        a, b = _line_endpoints(start, end, line)
+        native, support = _side_line(image, a, b, 2)
+        if (native is not None and support["support"] >= evidence["support"]
+                and support["corner_support"] >= evidence["corner_support"]
+                and np.max(np.abs(np.array([a, b]) @ native[:2] + native[2])) < .5):
+            evidence.update(support, search_radius_px=evidence["search_radius_px"])
+            return native
+    return line
+
+
+def _continuous_outward_stock(image, start, end, line, substrate, rim=None):
+    tangent = end - start
+    inward = np.float32([-tangent[1], tangent[0]]) / np.linalg.norm(tangent)
+    positions = start + np.linspace(.16, .84, 64, dtype=np.float32)[:, None] * tangent
+    denominator = line[:2] @ inward
+    if abs(denominator) < .85 * np.linalg.norm(line[:2]):
+        return False
+    projected = -(positions @ line[:2] + line[2]) / denominator
+    if projected.min() >= -4:
+        return True
+    measured = positions + projected[:, None] * inward
+    if np.any((measured < 0) | (measured > np.array(image.shape[1::-1]) - 1)):
+        return False
+    fractions = np.linspace(0, 1, max(2, int(np.ceil(-projected.min()))), dtype=np.float32)
+    path = (projected[:, None] + 1.5) * (1 - fractions) - 2 * fractions
+    points = positions[:, None] + path[:, :, None] * inward
+    lab = sample_lab_float32(image, points)
+    if substrate is not None and substrate.available:
+        broken = substrate.distance(lab, points) <= substrate.tolerance()
+    else:
+        outside = sample_lab_float32(image, positions + (projected - 2.5)[:, None] * inward)
+        broken = np.linalg.norm(lab - outside[:, None], axis=2) <= 1.8
+    if rim is not None:
+        broken |= np.linalg.norm(lab - rim, axis=2) > 13
+    return np.mean((projected < -4) & (broken[:, :-1] & broken[:, 1:]).any(axis=1)) <= .12
+
+
 def _observe_print_rim(
     image: np.ndarray, start: np.ndarray, end: np.ndarray, line: np.ndarray, *, minimum_transition: float,
     substrate: PageSubstrateModel | None = None,
     neighbor_polygons: Sequence[np.ndarray] = (),
-) -> tuple[np.ndarray, float] | None:
+) -> tuple[np.ndarray, float, float, bool] | None:
     """Require material between an expanded line and the original proposal."""
     tangent = end - start
     inward = np.array([-tangent[1], tangent[0]], np.float32) / np.linalg.norm(tangent)
@@ -258,23 +417,32 @@ def _observe_print_rim(
         return None
     x, y = (coordinates[:, :, axis].astype(np.float32) for axis in (0, 1))
     strip = cv2.remap(image, x, y, cv2.INTER_LINEAR)
-    lab = cv2.cvtColor(strip, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab = bgr_image_to_lab_float32(strip)
     inside = lab[:, 1:]
     rim = np.median(inside, axis=(0, 1))
-    if rim[0] < 165 or np.linalg.norm(rim[1:] - 128) > 24:
+    spread = float(np.percentile(np.linalg.norm(inside - rim, axis=2), 80))
+    if not _paper_stock(rim) or spread > 10.5:
         return None
-    uniform = np.linalg.norm(inside - rim, axis=2) <= 13
     transition = np.linalg.norm(lab[:, 0] - inside[:, 0], axis=1)
-    if np.mean(uniform) < 0.78 or np.mean(transition > minimum_transition) < 0.75:
+    strict = (not _is_pale_stock(rim) or np.linalg.norm(rim[1:] - 128) > 24
+              or np.mean(transition >= minimum_transition) < .75)
+    if strict and (spread > 4.5 or np.mean(transition >= 2.5) < .75
+                   or substrate is None or not substrate.available):
+        return None
+    # Three isolated samples can miss an entire gutter between two sheets of identical stock.
+    if not _continuous_outward_stock(image, start, end, line, substrate, rim):
         return None
     # Guard against white/pale album gutters being mistaken for a white photo border
     # when the outward search hits a neighboring photo or dark page edge.
     if substrate is not None and substrate.available:
-        lab_f = bgr_image_to_lab_float32(strip)
         if is_substrate_masquerading_as_rim(
-            lab_f[:, 1:], lab_f[:, 0], coordinates[:, 1:, :], coordinates[:, 0, :], substrate,
+            inside, lab[:, 0], coordinates[:, 1:, :], coordinates[:, 0, :], substrate,
         ):
             return None
+        if strict:
+            sigma = max(substrate.residual_p85, 1.4826 * np.median(np.linalg.norm(inside - rim, axis=2)))
+            if np.median(substrate.distance(inside, coordinates[:, 1:])) < max(2.5, 3.5 * sigma):
+                return None
     if neighbor_polygons:
         outside_pts = coordinates[:, 0, :]
         for poly in neighbor_polygons:
@@ -291,12 +459,57 @@ def _observe_print_rim(
                 if substrate is None or not substrate.available or substrate.is_pale():
                     if substrate is None or not substrate.available:
                         return None
-                    lab_f = bgr_image_to_lab_float32(strip)
-                    if float(np.median(substrate.distance(lab_f[:, 1:], coordinates[:, 1:, :]))) <= substrate.tolerance(
+                    if float(np.median(substrate.distance(inside, coordinates[:, 1:, :]))) <= substrate.tolerance(
                         scale=2.8, floor=5.0, ceiling=14.0
                     ):
                         return None
-    return rim, depth
+    return rim, depth, spread, strict
+
+
+def enclosing_stock_supported(image, seed, candidate, substrate, neighbors):
+    vertices = np.column_stack((candidate, np.ones(4)))
+    lines = np.cross(vertices, np.roll(vertices, -1, axis=0))
+    observations = []
+    for start, end, line in zip(seed, np.roll(seed, -1, axis=0), lines):
+        if not _continuous_outward_stock(image, start, end, line, substrate):
+            return False
+        rim = _observe_print_rim(image, start, end, line, minimum_transition=5,
+                                 substrate=substrate, neighbor_polygons=neighbors)
+        if rim is not None:
+            observations.append(rim)
+    for a, b in combinations(observations, 2):
+        if not a[3] and not b[3] and np.linalg.norm(a[0] - b[0]) <= 14:
+            return True
+    return any(all(r[2] <= 4.5 for r in group) and all(np.linalg.norm(a[0] - b[0]) <= 8
+               for a, b in combinations(group, 2)) for group in combinations(observations, 3))
+
+
+def _fitted_stock_color(image, start, end, line, substrate):
+    """Identify an already fitted outer side when other sides expand past a motif."""
+    if substrate is None or not substrate.available:
+        return None
+    first, last = _line_endpoints(start, end, line)
+    tangent = last - first
+    inward = np.float32([-tangent[1], tangent[0]]) / np.linalg.norm(tangent)
+    centers = first + np.linspace(.15, .85, 48, dtype=np.float32)[:, None] * tangent - .5 * inward
+    points = centers[:, None] + np.float32([-1.5, -.5, .5, 1.5, 3, 4, -3])[:, None] * inward
+    if np.any((points < 0) | (points > np.array(image.shape[1::-1]) - 1)):
+        return None
+    lab = sample_lab_float32(image, points)
+    stock = np.median(lab[:, 4:6], axis=(0, 1))
+    spread = np.linalg.norm(lab[:, 4:6] - stock, axis=2)
+    if not _paper_stock(stock) or np.percentile(spread, 80) > 4.5:
+        return None
+    bg = substrate.predict(centers)
+    vector = stock - bg
+    squared = np.sum(vector * vector, axis=1)
+    outside, inside = lab[:, :2].mean(axis=1) - bg, lab[:, 2:4].mean(axis=1) - bg
+    supported = ((np.linalg.norm(outside, axis=1) + .8 < np.linalg.norm(inside, axis=1))
+                 & (substrate.distance(lab[:, -1], points[:, -1]) <= substrate.tolerance())
+                 & (np.sum(outside * vector, axis=1) <= .25 * squared)
+                 & (np.sum(inside * vector, axis=1) >= .75 * squared)
+                 & (squared >= max(2.5, 3.5 * substrate.residual_p85) ** 2))
+    return stock if supported.mean() >= .72 else None
 
 
 def _line_endpoints(start: np.ndarray, end: np.ndarray, line: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -307,7 +520,7 @@ def _line_endpoints(start: np.ndarray, end: np.ndarray, line: np.ndarray) -> tup
     return first.astype(np.float32), last.astype(np.float32)
 
 
-def _pale_outside_strip(image: np.ndarray, start: np.ndarray, end: np.ndarray) -> bool:
+def _pale_outside_strip(image: np.ndarray, start: np.ndarray, end: np.ndarray, substrate=None) -> bool:
     tangent = end - start
     inward = np.array([-tangent[1], tangent[0]], np.float32) / np.linalg.norm(tangent)
     positions = start + np.linspace(0.15, 0.85, 48, dtype=np.float32)[:, None] * tangent
@@ -315,14 +528,21 @@ def _pale_outside_strip(image: np.ndarray, start: np.ndarray, end: np.ndarray) -
     if np.any((coordinates < 0) | (coordinates > np.array(image.shape[1::-1]) - 1)):
         return False
     sampled = cv2.remap(image, coordinates[:, :, 0].copy(), coordinates[:, :, 1].copy(), cv2.INTER_LINEAR)
-    levels = cv2.cvtColor(sampled, cv2.COLOR_BGR2LAB).astype(np.float32).reshape(-1, 3)
+    levels = bgr_image_to_lab_float32(sampled).reshape(-1, 3)
     color = np.median(levels, axis=0)
-    return bool(color[0] >= 165 and np.linalg.norm(color[1:] - 128) <= 24
-                and np.mean(np.linalg.norm(levels - color, axis=1) <= 13) >= 0.75)
+    if substrate is not None and substrate.available:
+        distinct = np.median(substrate.distance(levels.reshape(*coordinates.shape[:2], 3), coordinates))
+        if distinct < max(2.5, 3.5 * substrate.residual_p85):
+            return False
+    return bool(_paper_stock(color) and np.percentile(np.linalg.norm(levels - color, axis=1), 80) <= 10.5)
 
 
 def missing_corner_material(image: np.ndarray, quad: np.ndarray) -> bool:
     """Detect clear rounded or chipped corners that a rectangular warp would fill with page."""
+    return _corner_cache.measure(image, ("missing", quad.tobytes()), lambda: _missing_corner_material(image, quad))
+
+
+def _missing_corner_material(image: np.ndarray, quad: np.ndarray) -> bool:
     sides = np.roll(quad, -1, axis=0) - quad
     lengths = np.linalg.norm(sides, axis=1)
     directions = sides / lengths[:, None]
@@ -425,31 +645,50 @@ def _is_pale_stock(color: np.ndarray) -> bool:
 
 def print_corner_coverage(image: np.ndarray, quad: np.ndarray) -> tuple[bool, bool]:
     """Return whether stock is missing at a corner and whether a holder is visible."""
+    covered, holder, _ = _corner_observations(image, quad)
+    return covered, holder
+
+
+def _corner_observations(image, quad):
+    return _corner_cache.measure(image, ("stock", quad.tobytes()), lambda: _measure_stock_corners(image, quad))
+
+
+def _measure_stock_corners(image, quad):
     sides = np.roll(quad, -1, axis=0) - quad
     directions = sides / np.linalg.norm(sides, axis=1)[:, None]
     inward = np.column_stack((-directions[:, 1], directions[:, 0]))
     edge_positions = quad[:, None, :] + np.linspace(.17, .83, 32)[None, :, None] * sides[:, None, :]
     edge_positions += 2.75 * inward[:, None, :]
-    edges = _sample_lab(image, edge_positions.reshape(-1, 2)).reshape(4, 32, 3)
+    edges = sample_lab_float32(image, edge_positions)
     stock = np.median(edges, axis=(0, 1))
     support = (np.linalg.norm(edges - stock, axis=2) <= 13).mean(axis=1)
-    if not _is_pale_stock(stock) or np.min(support) < .78:
-        return False, False
+    if np.min(support) < .78 and _paper_stock(stock):
+        shallow = sample_lab_float32(image, edge_positions - 1.25 * inward[:, None])
+        support = np.maximum(support, (np.linalg.norm(shallow - stock, axis=2) <= 13).mean(axis=1))
+    if not _paper_stock(stock) or np.min(support) < .78:
+        return False, False, None
     height, width = image.shape[:2]
     outside = edge_positions - 5.5 * inward[:, None, :]
     outside_in_frame = ((outside >= 0) & (outside <= [width - 1, height - 1])).all(axis=(1, 2))
-    background = np.median(_sample_lab(image, outside.reshape(-1, 2)).reshape(4, 32, 3), axis=1)
+    exterior_lab = sample_lab_float32(image, outside)
+    background = np.median(exterior_lab, axis=1)
+    sigma = np.maximum(1., 1.4826 * np.median(np.linalg.norm(exterior_lab - background[:, None], axis=2), axis=1))
     adjoining = np.stack((background, np.roll(background, 1, axis=0)), axis=1)
     known_background = outside_in_frame & np.roll(outside_in_frame, 1)
     previous = -np.roll(directions, 1, axis=0)
+    reach = int(np.clip(.22 * np.linalg.norm(sides, axis=1).min(), 16, 320))
+    thresholds = np.maximum(4.5, 4 * np.maximum(sigma, np.roll(sigma, 1)))
+    fronts = [_corner_front(image, corner, arm, prior, stock, reach, bg, threshold)
+              for corner, arm, prior, bg, threshold in zip(quad, directions, previous, adjoining, thresholds, strict=True)]
     offsets = np.array([[2.5, 2.5], [5.0, 2.5], [2.5, 5.0]])
     tips = quad[:, None] + directions[:, None] * offsets[None, :, :1] + previous[:, None] * offsets[None, :, 1:]
-    tips = _sample_lab(image, tips.reshape(-1, 2)).reshape(4, 3, 3)
+    tips = sample_lab_float32(image, tips)
     material = np.median(tips, axis=1)
     different = np.linalg.norm(material - stock, axis=1) >= 24
     coherent = np.max(np.linalg.norm(tips - material[:, None], axis=2), axis=1) <= 15
     candidates = different & coherent
     stock_covered = False
+    holder = False
     if candidates.any():
         # A holder crosses the outside of both adjoining edges.
         exterior = np.stack((quad + 4 * directions - 2 * inward,
@@ -460,11 +699,106 @@ def print_corner_coverage(image: np.ndarray, quad: np.ndarray) -> tuple[bool, bo
         covered = in_frame & same_material
         stock_covered = bool(np.any(covered))
         # A clipped corner can expose backing on both sides of the missing stock.
-        distinct_holder = (np.linalg.norm(adjoining[candidates] - material[candidates, None], axis=2) >= 20).all(axis=1)
-        if np.any(covered & known_background[candidates] & distinct_holder):
-            return True, True
-    outlined = _outlined_corner_mount(image, quad, directions, previous, stock, adjoining, known_background)
-    return stock_covered or outlined, outlined
+        difference = np.linalg.norm(adjoining - material[:, None], axis=2)
+        diagonal = np.array([front is not None and front[0] != "arc" for front in fronts])
+        holder = bool(np.any(known_background & candidates & diagonal & (difference.min(axis=1) >= thresholds))
+                      or np.any(covered & known_background[candidates] & (difference[candidates].min(axis=1) >= 20)))
+    if not holder:
+        holder = _outlined_corner_mount(image, quad, directions, previous, stock, adjoining, known_background)
+    return stock_covered or holder, holder, fronts
+
+
+def _corner_front(image, corner, arm, prior, stock, reach, adjoining, threshold):
+    """Measure seven native half-amplitude crossings in the coordinate frame of the two tangent sides."""
+    basis = np.float32([arm, prior])
+    sine = abs(float(np.linalg.det(basis)))
+    if sine < .45:
+        return None
+    optical = corner - .5 * (arm + prior) / sine
+    material = np.median(sample_lab_float32(image, optical + np.float32([.8, 1.3, 1.8])[:, None] * (arm + prior)), axis=0)
+    delta = stock - material
+    amplitude = np.linalg.norm(delta)
+    if amplitude < 16:
+        return None
+    angles = np.deg2rad(np.linspace(5, 85, 7))
+    rays = np.column_stack((np.cos(angles), np.sin(angles)))
+    depths = np.arange(0, reach + .25, .25, dtype=np.float32)
+    points = optical + (rays @ basis)[:, None] * depths[:, None]
+    valid = ((points >= 0) & (points <= np.array(image.shape[1::-1]) - 1)).all(axis=2)
+    profiles = sample_lab_float32(image, points)
+    levels = (profiles - material) @ delta / amplitude ** 2
+    crosses = (levels[:, :-1] < .5) & (levels[:, 1:] >= .5) & valid[:, :-1] & valid[:, 1:]
+    if not crosses.any(axis=1).all():
+        return None
+    rows = np.arange(len(rays))
+    col = crosses.argmax(axis=1)
+    t = depths[col] + .25 * (.5 - levels[rows, col]) / np.maximum(levels[rows, col + 1] - levels[rows, col], .001)
+    if (np.any(t < 2) or np.any(col + 16 >= len(depths))
+            or np.any(levels[rows[:, None], col[:, None] + [8, 12, 16]].mean(axis=1) < .72)):
+        return None
+    local = t[:, None] * rays
+    if np.any(np.diff(local[:, 0]) > .7) or np.any(np.diff(local[:, 1]) < -.7):
+        return None
+    native = (local @ basis).astype(np.float32)
+    vx, vy, x, y = cv2.fitLine(native, cv2.DIST_HUBER, 0, .01, .01).ravel()
+    normal = np.float32([-vy, vx])
+    intercept = float(normal @ [x, y])
+    projections = basis @ normal
+    if np.all(np.abs(projections) > .15):
+        intercepts = intercept / projections
+        if (np.all((intercepts > 5) & (intercepts <= reach))
+                and np.percentile(np.abs(native @ normal - intercept), 90) <= .85):
+            if np.linalg.norm(np.median(profiles[3, col[3] + np.array([7, 10, 13])], axis=0) - stock) > 8:
+                return None
+            # Intersect the measured diagonal with the two fitted straight print sides.
+            if intercept < 0:
+                normal, intercept, projections = -normal, -intercept, -projections
+            ends = (intercept + .5 - (corner - optical) @ normal) / projections
+            return "clip", float(t[3] / np.sqrt(2)), np.float32([corner + ends[1] * prior, corner + ends[0] * arm])
+
+    # The axis ratio allows foreshortening. For any ratio, each crossing independently
+    # gives the radius of the ellipse tangent to both optical sides at this corner.
+    ratios = np.geomspace(.55, 1 / .55, 49)[:, None]
+    u, v = local.T
+    radii = np.median(u + v / ratios + np.sqrt(2 * u * v / ratios), axis=1)[:, None]
+    ru, rv = radii, radii * ratios
+    a, b = u / ru - 1, v / rv - 1
+    dual = np.linalg.inv(basis).T
+    gradient = np.stack((2 * a / ru, 2 * b / rv), axis=2) @ dual
+    distance = np.abs(a * a + b * b - 1) / np.maximum(np.linalg.norm(gradient, axis=2), .001)
+    error = np.percentile(distance, 90, axis=1)
+    fit = int(np.argmin(error))
+    ru, rv = float(ru[fit, 0]), float(rv[fit, 0])
+    if error[fit] > 1.2 or min(ru, rv) < 6 or max(ru, rv) > reach:
+        return None
+    # Verify Euclidean residuals against points on the fitted arc in source pixels.
+    angles = np.linspace(0, np.pi / 2, int(np.ceil(np.pi * max(ru, rv))) + 1)
+    arc = np.column_stack((ru * (1 - np.cos(angles)), rv * (1 - np.sin(angles)))) @ basis
+    distances = np.linalg.norm(native[:, None] - arc, axis=2).min(axis=1)
+    if np.percentile(distances, 90) > 1.2:
+        return None
+    theta = np.linspace(0, np.pi / 2, 13)
+    c, s = np.cos(theta), np.sin(theta)
+    curve = optical + np.column_stack((ru * (1 - c), rv * (1 - s))) @ basis
+    inward = np.column_stack((c / ru, s / rv)) @ dual
+    curve += .5 * inward / np.linalg.norm(inward, axis=1)[:, None]
+    diagonal_depth = float(t[3] / np.sqrt(2))
+    material_step = np.min(np.linalg.norm(adjoining - material, axis=1))
+    if material_step >= threshold:
+        # A small holder can cover the middle of an arc while leaving both tangencies visible.
+        u = diagonal_depth * np.linspace(.30, 1.70, 9)
+        v = np.arange(1.25, 2.5 * diagonal_depth + 2, .25)
+        probes = optical + u[:, None, None] * arm + v[:, None] * prior
+        distinct = np.linalg.norm(sample_lab_float32(image, probes) - material, axis=2) > min(8., .50 * material_step)
+        exits = ~distinct[:, :-2] & distinct[:, 1:-1] & distinct[:, 2:]
+        rows = exits.any(axis=1)
+        if rows.sum() >= 7:
+            depths = v[exits[rows].argmax(axis=1)] + .125
+            slope, intercept = np.polyfit(u[rows], depths, 1)
+            if -2. < slope < -.5 and np.percentile(np.abs(depths - slope * u[rows] - intercept), 90) <= 1.:
+                witnessed = optical + native[::-1] + .5 * (arm + prior) / np.linalg.norm(arm + prior)
+                return "clipped_arc", diagonal_depth, np.float32([curve[0], *witnessed, curve[-1]])
+    return "arc", diagonal_depth, curve.astype(np.float32)
 
 
 def _outlined_corner_mount(
@@ -503,10 +837,12 @@ def continuous_motif_rim(image: np.ndarray, quad: np.ndarray) -> bool:
     lengths = np.linalg.norm(sides, axis=1)
     directions = sides / lengths[:, None]
     outward = np.column_stack((directions[:, 1], -directions[:, 0]))
+    previous = np.roll(outward, 1, axis=0)
+    ring = quad + 2.5 * (previous + outward) / (1 + np.sum(previous * outward, axis=1))[:, None]
     positions = np.concatenate([
-        start + np.linspace(-2.5, length + 2.5, int(np.ceil(length)) + 6)[:, None] * direction + 2.5 * normal
-        for start, length, direction, normal in zip(quad, lengths, directions, outward, strict=True)
-    ])
+        np.linspace(start, end, int(np.ceil(np.linalg.norm(end - start))) + 1)
+        for start, end in zip(ring, np.roll(ring, -1, axis=0), strict=True)
+    ] + [quad + fraction * (ring - quad) for fraction in (.4, .7)])
     if np.any(positions < 0) or np.any(positions > np.array(image.shape[1::-1]) - 1):
         return False
     colors = _sample_lab(image, positions)
@@ -552,33 +888,78 @@ def rounded_stock_detected(
     image: np.ndarray, quad: np.ndarray, sides: list[dict], neighbors: Sequence[np.ndarray],
     substrate: PageSubstrateModel | None,
 ) -> bool:
-    """Recognize symmetric missing tips on a card with four exposed stock edges."""
-    if substrate is None or not substrate.available or any(side.get("support", 0) < .85 for side in sides):
-        return False
+    return rounded_stock_geometry(image, quad, sides, neighbors, substrate)[0]
+
+
+def rounded_stock_geometry(image, quad, sides, neighbors, substrate):
+    """A measured rounded card can retain a localized clip in its visible outline."""
+    if (substrate is None or not substrate.available or len(sides) != 4
+            or any(side.get("corner_support") is None or side.get("support", 0) < .85 for side in sides)):
+        return False, None
+    key = ("rounded", quad.tobytes(), tuple(np.asarray(p).tobytes() for p in neighbors), substrate.cache_key())
+    return _corner_cache.measure(image, key, lambda: _measure_rounded_stock(image, quad, neighbors, substrate))
+
+
+def _measure_rounded_stock(image, quad, neighbors, substrate):
+    near_peer = any(_side_near_neighbor(a, b, neighbors, reach=8.) for a, b in zip(quad, np.roll(quad, -1, axis=0)))
+    _, _, fronts = _corner_observations(image, quad)
+    if fronts is None or any(front is None for front in fronts):
+        return False, None
+    arcs = [i for i, front in enumerate(fronts) if front[0] == "arc"]
+    if len(arcs) < 3 or np.ptp([fronts[i][1] for i in arcs]) > 3:
+        return False, None
+    if len(arcs) == 3 and fronts[next(i for i in range(4) if i not in arcs)][1] <= np.median([fronts[i][1] for i in arcs]):
+        return False, None
+    if not _stock_ring(image, quad, substrate.median_lab):
+        return False, None
     edges = np.roll(quad, -1, axis=0) - quad
-    lengths = np.linalg.norm(edges, axis=1)
-    directions = edges / lengths[:, None]
-    if any(
-        _side_near_neighbor(start, end, neighbors, reach=8.)
-        for start, end in zip(quad, np.roll(quad, -1, axis=0), strict=True)
-    ) or not _stock_ring(image, quad, substrate.median_lab):
-        return False
-    bisectors = directions - np.roll(directions, 1, axis=0)
-    depth = np.arange(1, min(16, round(float(lengths.min()) * .045)) + 1)
-    if len(depth) < 6:
-        return False
-    probes = quad[:, None, :] + bisectors[:, None, :] * depth[None, :, None]
-    if np.any((probes < 0) | (probes > np.array(image.shape[1::-1]) - 1)):
-        return False
-    colors = sample_lab_float32(image, probes)
-    matches_backing = substrate.distance(colors, probes) <= substrate.tolerance(floor=8., ceiling=15.)
-    if not matches_backing[:, :2].all():
-        return False
-    crossings = np.argmin(matches_backing, axis=1)
-    return bool(crossings.min() >= 2 and crossings.max() - crossings.min() <= 3 and all(
-        not matches_backing[index, crossing:crossing + 3].any() and crossing + 3 <= len(depth)
-        for index, crossing in enumerate(crossings)
-    ))
+    directions = edges / np.linalg.norm(edges, axis=1)[:, None]
+    tips = quad + directions - np.roll(directions, 1, axis=0)
+    tolerance = substrate.tolerance(floor=8., ceiling=15.)
+    if np.any(substrate.distance(sample_lab_float32(image, tips[arcs]), tips[arcs]) > tolerance):
+        return False, None
+    for i, (_, _, curve) in enumerate(fronts):
+        start, end = curve[-1], fronts[(i + 1) % 4][2][0]
+        line = np.linspace(start, end, max(4, int(np.ceil(np.linalg.norm(end - start) / 2))))
+        inward = np.float32([-directions[i, 1], directions[i, 0]])
+        probes = line[:, None] + np.float32([-2.5, 1.75])[:, None] * inward
+        colors = sample_lab_float32(image, probes)
+        seen = ((substrate.distance(colors[:, 0], probes[:, 0]) <= tolerance)
+                & (np.linalg.norm(colors[:, 0] - colors[:, 1], axis=1) > 12))
+        if np.any(~seen[:-2] & ~seen[1:-1] & ~seen[2:]):
+            return not near_peer, None
+    outline = np.concatenate([front[2] for front in fronts])
+    if neighbors and not _rounded_peer_fringe(image, quad, outline, neighbors):
+        return False, None
+    return not near_peer, outline
+
+
+def _rounded_peer_fringe(image, quad, outline, neighbors):
+    """A competing mask may spill onto observed stock. A claim inside the image remains unresolved."""
+    hull = cv2.convexHull(outline)
+    stock = None
+    for peer in neighbors:
+        area, overlap = cv2.intersectConvexConvex(hull, cv2.convexHull(peer))
+        if area <= 1 or overlap is None:
+            continue
+        if area > .05 * cv2.contourArea(hull):
+            return False
+        x, y, w, h = cv2.boundingRect(overlap)
+        origin = np.int32([x - 2, y - 2])
+        def raster(contour):
+            return cv2.fillPoly(np.zeros((h + 4, w + 4), np.uint8),
+                                [np.rint((contour - origin) * 16).astype(np.int32)], 1, shift=4)
+        core = cv2.erode(raster(outline), np.ones((3, 3), np.uint8))
+        rows, cols = np.nonzero(core & raster(peer))
+        if not len(rows):
+            continue
+        if stock is None:
+            bands = [_edge_band(image, a, b, [3, 4]) for a, b in zip(quad, np.roll(quad, -1, axis=0))]
+            stock = np.median(bands, axis=(0, 1, 2))
+        points = np.column_stack((cols, rows)) + origin
+        if np.any(np.linalg.norm(sample_lab_float32(image, points) - stock, axis=1) > 12):
+            return False
+    return True
 
 
 def pale_motif_margin_uncertain(
@@ -1090,46 +1471,63 @@ def refine_print_boundary(
     substrate: PageSubstrateModel | None = None,
     peer_edges: Sequence[PeerOpticalEdge] | None = None,
 ) -> tuple[np.ndarray | None, dict, list[str]]:
-    sides = np.linalg.norm(np.roll(proposal, -1, axis=0) - proposal, axis=1)
-    radius = search_radius or min(56, max(4, round(float(sides.min()) * 0.042)))
-    wider = min(130, round(float(sides.min()) * 0.112))
+    if peer_edges is not None:
+        return _measure_print_boundary(image, proposal, search_radius, neighbor_polygons, substrate, peer_edges)
+    key = (proposal.round(4).tobytes(), search_radius, tuple(np.asarray(p).tobytes() for p in neighbor_polygons),
+           substrate.cache_key() if substrate is not None else None)
+    return _boundary_cache.measure(image, key, lambda: _measure_print_boundary(
+        image, proposal, search_radius, neighbor_polygons, substrate, None,
+    ))
+
+
+def _initial_print_sides(image, proposal, radius, wider, substrate, neighbor_polygons):
     maximum_excursion = radius
-    if search_radius is None and substrate is None:
-        substrate = estimate_page_substrate(image, [proposal, *neighbor_polygons])
-    if search_radius is None and peer_edges is None and neighbor_polygons:
-        peer_edges = discover_peer_optical_edges(image, proposal, neighbor_polygons, substrate)
-    active_peers: Sequence[PeerOpticalEdge] = peer_edges or ()
     fitted = []
     rings = {}
     for index, (start, end) in enumerate(zip(proposal, np.roll(proposal, -1, axis=0))):
-        line, result = _side_line(image, start, end, radius)
-        if search_radius is None and not result["ambiguous"] and wider >= radius + 4:
+        line, result = _outer_side_line(image, start, end, radius, substrate)
+        if not result["ambiguous"] and wider >= radius + 4:
             first, last = _line_endpoints(start, end, line) if line is not None else (start, end)
-            if line is None or _pale_outside_strip(image, first, last):
-                alternate, retry = _side_line(image, first, last, wider, outward_only=True)
+            if line is None or _pale_outside_strip(image, first, last, substrate):
+                if line is not None:
+                    result["exterior_stock_band"] = True
+                alternate, retry = _outer_side_line(image, first, last, wider, substrate, outward_only=True)
                 if alternate is None and line is not None and not retry["ambiguous"]:
                     # Faint pale-paper edges on ribbed or pale pages can have low 1-px gradient.
                     alternate, retry = _side_line(
-                        image, first, last, wider, outward_only=True, allow_faint_step=True,
+                        image, first, last, wider, outward_only=True, allow_faint_step=True, substrate=substrate,
                     )
+                if alternate is not None:
+                    alternate = _native_stock_line(image, first, last, alternate, retry)
                 observation = None if alternate is None else _observe_print_rim(
                     image, first, last, alternate, minimum_transition=8 if line is None else 5,
                     substrate=substrate, neighbor_polygons=neighbor_polygons,
                 )
                 result["outward_search"] = {**retry, "print_rim_supported": observation is not None}
                 if observation is not None:
-                    color, depth = observation
-                    retry.update(observed_rim_lab=color.tolist(), observed_rim_depth_px=depth)
+                    color, depth, spread, strict = observation
+                    retry.update(observed_rim_lab=color.tolist(), observed_rim_depth_px=depth,
+                                 rim_spread_p80=spread, requires_three_sides=bool(strict))
                     rings[index] = alternate, retry, color, line is not None
         fitted.append((line, result))
     reasons = []
+    if rings:
+        direct = {i: color for i, (line, _) in enumerate(fitted) if i not in rings and line is not None
+                  if (color := _fitted_stock_color(image, proposal[i], proposal[(i + 1) % 4], line, substrate)) is not None}
+        # A warm or low-amplitude band needs independently matching stock on three sides.
+        corroborated = set()
+        colors = {**direct, **{i: ring[2] for i, ring in rings.items() if ring[1]["rim_spread_p80"] <= 4.5}}
+        for group in combinations(colors, 3):
+            if all(np.linalg.norm(colors[i] - colors[j]) <= 8 for i, j in combinations(group, 2)):
+                corroborated.update(group)
+        rings = {i: ring for i, ring in rings.items() if not ring[1]["requires_three_sides"] or i in corroborated}
     if rings:
         coherent = max((
             [index for index, (_, _, color, _) in rings.items() if np.linalg.norm(color - seed) <= 14]
             for _, _, seed, _ in rings.values()
         ), key=len)
         replaces_any = any(replaces_supported for _, _, _, replaces_supported in rings.values())
-        if len(coherent) >= 2:
+        if len(coherent) >= 2 or (rings[coherent[0]][1]["requires_three_sides"] and coherent[0] in corroborated):
             # A strong near line can bound the image ink. Move past it when a common
             # physical rim continues on more than one side.
             for index in coherent:
@@ -1141,14 +1539,19 @@ def refine_print_boundary(
             if replaces_any and len(coherent) < 4:
                 rim_color = np.median([rings[index][2] for index in coherent], axis=0)
                 verified = set(coherent)
+                verified.update(i for i, color in direct.items() if np.linalg.norm(color - rim_color) <= 8)
                 for index in range(4):
                     if index in verified:
                         continue
+                    a, b = proposal[index], proposal[(index + 1) % 4]
+                    faint = (len(corroborated) >= 3 and substrate is not None and substrate.available
+                             and np.linalg.norm(rim_color - substrate.predict((a + b) * .5)) < 14)
                     line, retry = _side_line(
-                        image, proposal[index], proposal[(index + 1) % 4],
-                        maximum_excursion, rim_color=rim_color,
+                        image, a, b, maximum_excursion, rim_color=rim_color, substrate=substrate,
+                        allow_faint_step=faint, material_directed=faint, own_rim_lab=rim_color,
                     )
                     if line is not None:
+                        line = _native_stock_line(image, a, b, line, retry)
                         fitted[index] = line, {**fitted[index][1], **retry, "matched_print_rim": True}
                         verified.add(index)
                 if len(verified) < 4:
@@ -1179,6 +1582,21 @@ def refine_print_boundary(
                 fitted[index] = alternate, result
                 maximum_excursion = max(maximum_excursion, wider + radius if replaces_supported else wider)
 
+    return fitted, reasons, maximum_excursion
+
+
+def _measure_print_boundary(image, proposal, search_radius, neighbor_polygons, substrate, peer_edges):
+    sides = np.linalg.norm(np.roll(proposal, -1, axis=0) - proposal, axis=1)
+    radius = search_radius or min(56, max(4, round(float(sides.min()) * 0.042)))
+    wider = min(130, round(float(sides.min()) * 0.112))
+    if search_radius is None and substrate is None:
+        substrate = estimate_page_substrate(image, [proposal, *neighbor_polygons])
+    if search_radius is None and peer_edges is None and neighbor_polygons:
+        peer_edges = discover_peer_optical_edges(image, proposal, neighbor_polygons, substrate)
+    active_peers: Sequence[PeerOpticalEdge] = peer_edges or ()
+    fitted, reasons, maximum_excursion = _initial_print_sides(
+        image, proposal, radius, wider if search_radius is None else 0, substrate, neighbor_polygons,
+    )
     # Coarse 512px-mask inward overshoot recovery (3 rounds so newly recovered sides can
     # parallel-reseed their opposite side and clip adjacent overhangs).
     # Require at least one already-supported side so a floating seed with zero Pass-1
@@ -1397,20 +1815,6 @@ def refine_print_boundary(
     if any(line is None for line, _ in fitted):
         reason = "PRINT_BOUNDARY_AMBIGUOUS" if any(item["ambiguous"] for item in evidence.values()) else "PRINT_BOUNDARY_UNSUPPORTED"
         reasons.append(reason)
-    for index, (line, item) in enumerate(fitted):
-        if line is None or item["corner_support"] >= 0.44:
-            continue
-        previous_line, previous = fitted[index - 1]
-        next_line, following = fitted[(index + 1) % 4]
-        start_verified = item["start_support"] >= 0.44 or (
-            previous_line is not None and previous["end_support"] >= 0.8
-        )
-        end_verified = item["end_support"] >= 0.44 or (
-            next_line is not None and following["start_support"] >= 0.8
-        )
-        if not (item.get("matched_print_rim") and start_verified and end_verified):
-            reasons.append("PRINT_CORNERS_UNCERTAIN")
-            break
     if all(line is None for line, _ in fitted):
         return None, evidence, reasons
     # Keep unsupported sides of the original proposal in a review preview; the
@@ -1430,4 +1834,48 @@ def refine_print_boundary(
         or np.any(corners > np.array(image.shape[1::-1]) - 1)
     ):
         return None, evidence, ["PRINT_BOUNDARY_UNSUPPORTED"]
+    weak = [(i, end) for i, (line, side) in enumerate(fitted) if line is not None
+            for end in (0, 1) if side[("start_support", "end_support")[end]] < .44]
+    for i, end in weak:
+        side = fitted[i][1]
+        adjacent, other = fitted[(i + (1 if end else -1)) % 4]
+        opposite_support = other.get("start_support" if end else "end_support", 0) if adjacent is not None else 0
+        if side.get("matched_print_rim") and opposite_support >= .8:
+            continue
+        if (len(weak) == 1 and side["corner_support"] >= .34 and opposite_support >= .78
+                and all(line is not None and item["support"] >= .74 and item.get("residual_p90_px", np.inf) <= 1.05
+                        for line, item in fitted)
+                and _weak_corner_transition(image, corners, (i + end) % 4, substrate)
+                and not missing_corner_material(image, corners)):
+            side["endpoint_corroborated"] = True
+            continue
+        reasons.append("PRINT_CORNERS_UNCERTAIN")
+        break
     return corners, evidence, reasons
+
+
+def _weak_corner_transition(image, corners, index, substrate):
+    sides = np.roll(corners, -1, axis=0) - corners
+    directions = sides / np.linalg.norm(sides, axis=1)[:, None]
+    arms = np.array([directions[index], -directions[index - 1]])
+    normals = np.column_stack((-directions[:, 1], directions[:, 0]))[[index, index - 1]]
+    optical = corners[index] + np.float32([3, 5, 8])[:, None] * arms[:, None] - .5 * normals[:, None]
+    offsets = np.arange(-3, 3.1, .25, dtype=np.float32)
+    points = optical[:, :, None] + offsets[:, None] * normals[:, None, None]
+    if np.any((points < 0) | (points > np.array(image.shape[1::-1]) - 1)):
+        return False
+    lab = sample_lab_float32(image, points)
+    outside, inside = np.median(lab[:, :, :5], axis=2), np.median(lab[:, :, -5:], axis=2)
+    delta = inside - outside
+    amplitude = np.linalg.norm(delta, axis=2)
+    if not (np.median(amplitude) < 14 or substrate is not None and substrate.available and substrate.median_lab[0] < 100):
+        return False
+    valid = amplitude >= 2.5
+    if substrate is not None and substrate.available:
+        bg = substrate.predict(optical)
+        valid &= np.linalg.norm(outside - bg, axis=2) + .8 < np.linalg.norm(inside - bg, axis=2)
+    progress = np.sum((lab - outside[:, :, None]) * delta[:, :, None], axis=3) / np.maximum(amplitude[:, :, None] ** 2, .01)
+    before, after = progress[:, :, :-1], progress[:, :, 1:]
+    crossing = offsets[:-1] + .25 * (.5 - before) / np.maximum(after - before, .001)
+    near = ((before <= .5) & (after > .5) & (np.abs(crossing) <= 1.1)).any(axis=2)
+    return bool(((valid & near).sum(axis=1) >= 2).all())

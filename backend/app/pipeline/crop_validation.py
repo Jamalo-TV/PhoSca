@@ -14,9 +14,10 @@ from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.confidence import is_sha256, load_confidence_calibration
 from app.pipeline.decisions import ReviewReason
 from app.pipeline.model_registry import sha256
-from app.pipeline.segmentation_filter import SOURCE_CONTOUR_REVISION
+from app.pipeline.protected_regions import HAAR_MAX_DIM
+from app.pipeline.segmentation_filter import DETECTION_MAX_DIM, SOURCE_CONTOUR_REVISION
 
-CROP_VALIDATION_SCHEMA = 30
+CROP_VALIDATION_SCHEMA = 31
 CROP_VALIDATION_UNAVAILABLE = "CROP_VALIDATION_UNAVAILABLE"
 
 
@@ -40,7 +41,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         "precise_photo_crops": settings.enable_precise_photo_crops,
         "crop_sampling": OWNED_BILINEAR if settings.enable_precise_photo_crops else None,
         "page_plane_preview": 3 if settings.enable_precise_photo_crops else None,
-        "print_boundary": 6 if settings.enable_precise_photo_crops else None,
+        "print_boundary": 7 if settings.enable_precise_photo_crops else None,
         "registered_model_required": settings.require_registered_models,
         "model_registry_sha256": _optional_hash(settings.model_manifest_path) if settings.require_registered_models else None,
         "source_contour_refinement": SOURCE_CONTOUR_REVISION if settings.enable_precise_photo_crops and visible_model is None else None,
@@ -51,30 +52,33 @@ def crop_validation_profile(settings: Settings) -> dict:
             "ownership_polygon_check": 1,
         },
         "classical_fallback": settings.enable_classical_segmentation_fallback,
-        "classical_line_pairs": 1 if settings.enable_classical_segmentation_fallback else None,
-        "model_set_risk": 2 if settings.enable_precise_photo_crops else None,
+        "detection_working_max_dim": DETECTION_MAX_DIM,
+        "classical_line_pairs": 2 if settings.enable_classical_segmentation_fallback else None,
+        "model_set_risk": 3 if settings.enable_precise_photo_crops else None,
+        "local_paper_rejection": 1 if settings.enable_classical_segmentation_fallback else None,
         "concentric_mount_resolution": (
-            1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
+            2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
         "separated_contrast_prints": (
-            1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
+            2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
         "empty_drawn_frame_rejection": (
             1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
         "capture_surface_and_gap_detection": (
-            2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
+            3 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
         "album_window_detection": (
             1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
         "dense_tile_inference": (
-            3 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
+            4 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),
-        "deskew_inference": 1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None,
+        "deskew_inference": 2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None,
         "border_analysis": settings.enable_border_trim,
-        "curved_motif_check": 5 if settings.enable_precise_photo_crops and settings.enable_border_trim else None,
+        "curved_motif_check": 6 if settings.enable_precise_photo_crops and settings.enable_border_trim else None,
         "protected_region_guard": settings.enable_protected_region_guard,
+        "protected_face_max_dim": HAAR_MAX_DIM if settings.enable_protected_region_guard else None,
         "orientation_enabled": settings.enable_photo_orientation_correction,
         "orientation_advisory": 2 if settings.enable_photo_orientation_correction else None,
         "orientation_model_sha256": (
@@ -138,7 +142,7 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
         return None
     return {"model_sha256": model, **{key: profile[key] for key in (
         "pipeline_version", "precise_photo_crops", "model_registry_sha256", "visible_mask_refinement", "source_contour_refinement",
-        "print_boundary",
+        "print_boundary", "detection_working_max_dim", "local_paper_rejection", "protected_face_max_dim",
         "classical_fallback", "classical_line_pairs", "model_set_risk", "concentric_mount_resolution",
         "separated_contrast_prints", "empty_drawn_frame_rejection",
         "album_window_detection", "dense_tile_inference", "capture_surface_and_gap_detection",

@@ -17,16 +17,39 @@ from app.pipeline.presets import EnhancementConfig, get_enhancement_config
 from app.pipeline.quality_assessment import QualityAssessor, QualityDelta
 
 
+def _blend_cutout_lightness(lightness: np.ndarray) -> None:
+    clahe = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8))
+    cv2.addWeighted(lightness, 0.72, clahe.apply(lightness), 0.28, 0, dst=lightness)
+
+
+def _filter_cutout_lab(lab: np.ndarray, lightness: np.ndarray) -> np.ndarray:
+    lab[:, :, 0] = lightness
+    return cv2.bilateralFilter(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), d=5, sigmaColor=12, sigmaSpace=5)
+
+
 def prepare_for_cutout(image: np.ndarray) -> tuple[np.ndarray, dict]:
     """Apply conservative, geometry-preserving cleanup before photo detection."""
     normalized, contract = normalize_bgr_uint8(image)
-    lab = cv2.cvtColor(normalized, cv2.COLOR_BGR2LAB)
-    lightness, channel_a, channel_b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8))
-    local_contrast = clahe.apply(lightness)
-    blended_lightness = cv2.addWeighted(lightness, 0.72, local_contrast, 0.28, 0)
-    prepared = cv2.cvtColor(cv2.merge((blended_lightness, channel_a, channel_b)), cv2.COLOR_LAB2BGR)
-    prepared = cv2.bilateralFilter(prepared, d=5, sigmaColor=12, sigmaSpace=5)
+    height, width = normalized.shape[:2]
+    if height * width > 750_000:
+        lightness = np.empty((height, width), np.uint8)
+        for top in range(0, height, 512):
+            rows = slice(top, top + 512)
+            cv2.extractChannel(cv2.cvtColor(normalized[rows], cv2.COLOR_BGR2LAB), 0, lightness[rows])
+        _blend_cutout_lightness(lightness)
+        prepared = np.empty_like(normalized)
+        for top in range(0, height, 512):
+            bottom = min(height, top + 512)
+            # The halo supplies the same neighbors as a full-page bilateral filter.
+            start, stop = max(0, top - 4), min(height, bottom + 4)
+            lab = cv2.cvtColor(normalized[start:stop], cv2.COLOR_BGR2LAB)
+            strip = _filter_cutout_lab(lab, lightness[start:stop])
+            prepared[top:bottom] = strip[top - start:bottom - start]
+    else:
+        lab = cv2.cvtColor(normalized, cv2.COLOR_BGR2LAB)
+        lightness = cv2.extractChannel(lab, 0)
+        _blend_cutout_lightness(lightness)
+        prepared = _filter_cutout_lab(lab, lightness)
     return prepared, {
         "method": "conservative_cutout_prep",
         "order": "before_segmentation_and_crop",

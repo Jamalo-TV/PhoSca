@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -5,9 +6,13 @@ import cv2
 import numpy as np
 
 from app.pipeline.album_windows import ALBUM_WINDOW_OCCLUDED, ALBUM_WINDOW_SOURCE, ALBUM_WINDOW_STOCK_UNCERTAIN
-from app.pipeline.border_removal import CURVED_IMAGE_BOUNDARY, border_chord_quad, find_physical_border, wide_paper_motif_proposal
+from app.pipeline.border_removal import (
+    CURVED_IMAGE_BOUNDARY, border_chord_quad, find_physical_border, motif_has_second_stock_band,
+    recover_native_paper_motif, wide_paper_motif_proposal,
+)
 from app.pipeline.crop_sampling import OWNED_BILINEAR, warp_owned_crop, warp_owned_outline
 from app.pipeline.edge_ownership import (
+    PageMeasurementCache,
     PageSubstrateModel,
     detect_interior_gutter_split,
     estimate_page_substrate,
@@ -35,13 +40,14 @@ from app.pipeline.page_plane import (
 from app.pipeline.print_edges import (
     PRINT_EDGE_CONFIRMATION_REQUIRED,
     continuous_motif_rim,
+    enclosing_stock_supported,
     missing_corner_material,
     observed_rim_points,
     pale_motif_margin_uncertain,
     print_corner_coverage,
     refine_print_boundary,
     retry_ambiguous_stock_edge,
-    rounded_stock_detected,
+    rounded_stock_geometry,
 )
 from app.pipeline.print_stock import find_outer_stock_candidate
 from app.pipeline.protected_regions import detect_protected_regions, merge_protected_regions, validate_protected_regions
@@ -52,6 +58,7 @@ _PAPER_RIM_SOURCE = "visible_paper_rim"
 _REFINED_VISIBILITY_SOURCES = {_PRINT_BOUNDARY_SOURCE, _PAPER_RIM_SOURCE}
 _LOCALIZED_OCCLUSION_REASONS = {"PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED"}
 _CROP_PREVIEW_REASONS = {PRINT_EDGE_CONFIRMATION_REQUIRED, PRINT_ASPECT_REFERENCE_REVIEW, "PRINT_ASPECT_UNCERTAIN"}
+_inspection_cache = PageMeasurementCache()
 
 
 @dataclass(frozen=True)
@@ -427,7 +434,8 @@ def page_plane_from_prints(
         return None
     height, width = image.shape[:2]
     seeds = []
-    for mask in masks:
+    polygons = [_proposal_polygon(mask, width, height) for mask in masks]
+    for index, mask in enumerate(masks):
         if mask.get("album_window_occluded") or mask.get("source") == ALBUM_WINDOW_SOURCE:
             continue
         try:
@@ -437,15 +445,15 @@ def page_plane_from_prints(
             seed = _order_points(seed)
             if _validate_quad(seed, width, height)["min_side"] < 60:
                 continue
-            seeds.append(seed)
+            seeds.append((index, seed))
         except (KeyError, TypeError, ValueError, cv2.error):
             continue
-    substrate = estimate_page_substrate(image, seeds) if seeds else None
+    substrate = estimate_page_substrate(image, [p for p in polygons if p is not None]) if seeds else None
     quads = []
-    for index, seed in enumerate(seeds):
+    for index, seed in seeds:
         try:
             quad, evidence, reasons = refine_print_boundary(
-                image, seed, neighbor_polygons=[other for i, other in enumerate(seeds) if i != index],
+                image, seed, neighbor_polygons=[p for i, p in enumerate(polygons) if i != index and p is not None],
                 substrate=substrate,
             )
         except (KeyError, TypeError, ValueError, cv2.error):
@@ -823,6 +831,31 @@ def _dual_crop_result(
         or rounded_stock and full_reasons == ["PRINT_CORNERS_UNCERTAIN"]
     )
     preview_only = bool(full_reasons) and set(full_reasons) <= _CROP_PREVIEW_REASONS
+
+    def recover_motif(seed):
+        native = recover_native_paper_motif(page, source_quad, seed, substrate)
+        if native is None:
+            return None
+        rectified = cv2.perspectiveTransform(native[None], matrix)[0]
+        try:
+            _validate_quad(native, page_width, page_height)
+            _validate_quad(rectified, width, height)
+        except ValueError:
+            return None
+        if (not _is_rectangular_in_measured_plane(rectified) or not _independent_motif_visible(page, native, neighbors)
+                or pale_motif_margin_uncertain(page, native, substrate) or motif_has_second_stock_band(page, source_quad, native)):
+            return None
+        if protect_regions:
+            regions = _rectified_protected_regions(page_regions, page_width=page_width, page_height=page_height,
+                                                   matrix=matrix, target_width=width, target_height=height)
+            regions = merge_protected_regions(regions, detect_protected_regions(full_image))
+            if (not validate_protected_regions(native, page_regions, width=page_width, height=page_height)["passed"]
+                    or not validate_protected_regions(rectified, regions, width=width, height=height,
+                                                      require_containment=True)["passed"]):
+                return None
+        diagnostics.update(method="native_paper_departure", crop_quad=rectified.tolist(), applied=True)
+        return native, rectified
+
     if not full_reasons or independent or preview_only:
         quad, diagnostics, image_reasons = _inner_crop_plan(
             full_image, matrix, inner, trim_border=trim_border, page_width=page_width, page_height=page_height,
@@ -852,7 +885,16 @@ def _dual_crop_result(
                 if continuously_observed and CURVED_IMAGE_BOUNDARY in image_reasons:
                     outline = close_motif_outline(native_seed, traces)
                 quad = None
-        if independent and (quad is None or (inner is None and not four_rim_edges)):
+        recovered = None
+        if (inner is None and trim_border and metadata.get("boundary_refinement")
+                and (quad is None or independent and not four_rim_edges) and not seam_traces
+                and set(image_reasons) <= {"IMAGE_BOUNDARY_UNCERTAIN"}
+                and sum(e.get("is_physical_border", False) for e in all_edges.values()) >= 2):
+            recovered = recover_motif(None)
+            if recovered is not None:
+                _, quad = recovered
+                image_reasons.clear()
+        if independent and recovered is None and (quad is None or (inner is None and not four_rim_edges)):
             image_reasons.append("IMAGE_VISIBILITY_UNCERTAIN")
             quad = None
         if not image_reasons and quad is None:
@@ -862,7 +904,9 @@ def _dual_crop_result(
             try:
                 _validate_quad(quad, width, height)
                 source = cv2.perspectiveTransform(quad.reshape(1, 4, 2), np.linalg.inv(matrix))[0]
-                if independent or wide_rim or (inner is None and four_rim_edges):
+                if recovered is not None:
+                    source, quad = recovered
+                elif independent or wide_rim or (inner is None and four_rim_edges):
                     # The rectified scan corroborates the paper rim. Locate its last
                     # boundary in source pixels, where resampling cannot blur the seam.
                     radius = max(3, min(16, round(max(width, height) / 450))) if wide_rim else 3
@@ -881,10 +925,14 @@ def _dual_crop_result(
                         _validate_quad(candidate, width, height)
                         source, quad = refined, candidate
                 _validate_quad(source, page_width, page_height)
-                if inner is None and (four_rim_edges or wide_rim) and not image_reasons and pale_motif_margin_uncertain(
-                    page, source, substrate,
-                ):
-                    image_reasons.append("IMAGE_BOUNDARY_UNCERTAIN")
+                if (recovered is None and inner is None and (four_rim_edges or wide_rim) and not image_reasons
+                        and (pale_motif_margin_uncertain(page, source, substrate)
+                             or motif_has_second_stock_band(page, source_quad, source))):
+                    recovered = recover_motif(source)
+                    if recovered is None:
+                        image_reasons.append("IMAGE_BOUNDARY_UNCERTAIN")
+                    else:
+                        source, quad = recovered
                 measured = metadata["aspect_ratio_estimation"]["method"] in {
                     "known_print_aspect", "measured_page_reference", "calibrated_camera", "estimated_page_plane",
                     "measured_page_plane",
@@ -1042,6 +1090,7 @@ class _PrintInspection:
     corner_mount: bool
     rounded_stock: bool
     protection: dict
+    rounded_outline: np.ndarray | None = None
 
 
 def _inspect_print(
@@ -1050,12 +1099,30 @@ def _inspect_print(
     allow_page_face_overlap: bool, protect_regions: bool, enable_classical_retry: bool,
     substrate: PageSubstrateModel | None = None,
 ) -> _PrintInspection:
+    def measure():
+        return _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, manual,
+                              allow_page_face_overlap, protect_regions, enable_classical_retry, substrate)
+
+    fields = tuple(mask.get(k) for k in ("warp_quad", "source", "detector_source", "album_window_occluded", "visible_polygon"))
+    try:
+        parameters = json.dumps((fields, regions), sort_keys=True, separators=(",", ":"), default=lambda v: v.tolist())
+    except (TypeError, ValueError, AttributeError):
+        return measure()
+    key = (quad.round(4).tobytes(), visible.tobytes() if visible is not None else None,
+           tuple(p.tobytes() for p in neighbors), parameters, dual_mode, manual, allow_page_face_overlap,
+           protect_regions, enable_classical_retry, substrate.cache_key() if substrate is not None else None)
+    return _inspection_cache.measure(page, key, measure)
+
+
+def _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, manual,
+                   allow_page_face_overlap, protect_regions, enable_classical_retry, substrate):
     height, width = page.shape[:2]
     metrics = _validate_quad(quad, width, height)
     boundary: dict = {}
     reasons: list[str] = []
     corner_mount = False
     rounded_stock = False
+    rounded_outline = None
     edge_confirmation = False
     if dual_mode and not manual and mask.get("warp_quad") is None:
         if substrate is None:
@@ -1064,6 +1131,11 @@ def _inspect_print(
             page, quad, neighbor_polygons=neighbors, substrate=substrate,
         )
         if refined is not None and mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
+            if not reasons and any(side.get("pass1_ambiguous") for side in boundary.values()):
+                for side in boundary.values():
+                    if side.get("pass1_ambiguous"):
+                        side.update(corner_support=None, ambiguous=True)
+                reasons.append("PRINT_BOUNDARY_AMBIGUOUS")
             if not reasons:
                 extension = find_outer_stock_candidate(page, refined, neighbors)
                 if extension is not None:
@@ -1077,15 +1149,31 @@ def _inspect_print(
                     refined, boundary = recovered
                     reasons = []
                     edge_confirmation = True
-        if enable_classical_retry and "PRINT_OUTER_RIM_UNCERTAIN" in reasons:
+        from_rings = "PRINT_OUTER_RIM_UNCERTAIN" in reasons
+        unresolved_ring = sum(side.get("exterior_stock_band", False) and "observed_rim_lab" not in side
+                              and not side.get("matched_print_rim") for side in boundary.values()) >= 2
+        if enable_classical_retry and (from_rings or (unresolved_ring and not reasons)):
             hypothesis = _outer_contour_hypothesis(page, quad)
             if hypothesis is not None:
                 recovered, evidence, remaining = refine_print_boundary(
                     page, hypothesis, neighbor_polygons=neighbors, substrate=substrate,
                 )
-                if recovered is not None and not remaining:
-                    refined, reasons = recovered, []
+                if recovered is not None and (
+                    (from_rings and not remaining)
+                    or (set(remaining) <= {"PRINT_CORNERS_UNCERTAIN"}
+                        and enclosing_stock_supported(page, quad, recovered, substrate, neighbors))
+                ):
+                    refined, reasons = recovered, remaining
                     boundary = {**evidence, "seed": "local_outer_contour"}
+        vis_vertices = mask.get("visible_polygon")
+        vis_poly = (
+            normalized_vertices_to_pixels([[float(p["x"]), float(p["y"])] for p in vis_vertices], width, height)
+            if vis_vertices and len(vis_vertices) >= 3 else visible
+        )
+        if ("PRINT_OUTER_RIM_UNCERTAIN" not in reasons
+                and vis_poly is not None and cv2.contourArea(vis_poly.astype(np.float32)) >= 1.10 * cv2.contourArea(quad.astype(np.float32))
+                and (refined is None or cv2.contourArea(refined.astype(np.float32)) < 1.08 * cv2.contourArea(quad.astype(np.float32)))):
+            reasons.append("PRINT_OUTER_RIM_UNCERTAIN")
         if refined is not None and "PRINT_OUTER_RIM_UNCERTAIN" not in reasons:
             refined_protection = validate_protected_regions(refined, regions, width=width, height=height)
             if not refined_protection["passed"] and not _advisory_face_overlap(refined_protection, allow_page_face_overlap):
@@ -1115,13 +1203,21 @@ def _inspect_print(
             reasons.append("PRINT_POSSIBLY_OCCLUDED")
         if not reasons and missing_stock:
             reasons.append("PRINT_CORNERS_UNCERTAIN")
-        if not occluded and set(reasons) <= _LOCALIZED_OCCLUSION_REASONS:
-            covered, corner_mount = print_corner_coverage(page, quad)
-            if covered and not reasons:
-                reasons.append("PRINT_POSSIBLY_OCCLUDED")
-            if reasons and not manual and not corner_mount and rounded_stock_detected(page, quad, sides, neighbors, substrate):
-                rounded_stock = True
-                reasons[:] = ["PRINT_CORNERS_UNCERTAIN"]
+        if set(reasons) <= _LOCALIZED_OCCLUSION_REASONS:
+            if not occluded:
+                covered, corner_mount = print_corner_coverage(page, quad)
+                if covered and not reasons:
+                    reasons.append("PRINT_POSSIBLY_OCCLUDED")
+            if not manual:
+                rounded_stock, rounded_outline = rounded_stock_geometry(page, quad, sides, neighbors, substrate)
+                if rounded_outline is not None and protect_regions and not validate_protected_regions(
+                    rounded_outline, regions, width=width, height=height,
+                )["passed"]:
+                    rounded_outline = None
+                if rounded_stock and not occluded:
+                    reasons[:] = ["PRINT_CORNERS_UNCERTAIN"]
+                elif rounded_outline is not None and not reasons:
+                    reasons.append("PRINT_POSSIBLY_OCCLUDED")
         if not manual and reasons and set(reasons) & {
             "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
             "PRINT_CORNERS_UNCERTAIN", "PRINT_POSSIBLY_OCCLUDED", PRINT_EDGE_CONFIRMATION_REQUIRED,
@@ -1151,7 +1247,7 @@ def _inspect_print(
         reasons.append("POSSIBLE_CONTENT_CUTOFF")
     if edge_confirmation and not reasons:
         reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
-    return _PrintInspection(quad, metrics, boundary, reasons, corner_mount, rounded_stock, protection)
+    return _PrintInspection(quad, metrics, boundary, reasons, corner_mount, rounded_stock, protection, rounded_outline)
 
 
 def _source_visible_outline(
@@ -1169,6 +1265,8 @@ def _source_visible_outline(
         return (inspection.quad, _PRINT_BOUNDARY_SOURCE) if overlap.first_containment >= 0.95 else None
     if not inspection.protection["passed"] or "PRINT_BOUNDARY_PROTECTED_CONTENT_VETO" in inspection.reasons:
         return None
+    if (inspection.rounded_outline is not None and set(inspection.reasons) <= _LOCALIZED_OCCLUSION_REASONS):
+        return inspection.rounded_outline.copy(), _PRINT_BOUNDARY_SOURCE
     primary = _proposal_polygon({"polygon": mask.get("polygon")}, width, height)
     if primary is not None and not np.array_equal(primary, visible):
         primary_neighbors = [

@@ -29,11 +29,54 @@ def _source_digest(root: Path) -> str:
     })
 
 
+def _process_peak_rss_bytes(process) -> int | None:
+    if process is not None:
+        memory = process.memory_info()
+        peak = getattr(memory, "peak_wset", None)
+        if peak is not None:
+            return int(peak)
+    if sys.platform.startswith("win"):
+        import ctypes
+        from ctypes import wintypes
+
+        class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        pmc = _PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(pmc)
+        get_proc = ctypes.windll.kernel32.GetCurrentProcess
+        get_proc.restype = ctypes.c_void_p
+        fn = getattr(ctypes.windll.kernel32, "K32GetProcessMemoryInfo", None) or ctypes.windll.psapi.GetProcessMemoryInfo
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+        if fn(get_proc(), ctypes.byref(pmc), pmc.cb):
+            return int(pmc.PeakWorkingSetSize)
+    if sys.platform.startswith("linux"):
+        import resource
+
+        return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024)
+    return None
+
+
 def _worker(root: Path, pipe: Connection) -> None:
     try:
         import cv2
         import onnxruntime as ort
-        import psutil
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
 
         cv2.setNumThreads(2)
         session_type = ort.InferenceSession
@@ -60,7 +103,7 @@ def _worker(root: Path, pipe: Connection) -> None:
             visible_mask_model=None, include_classical_fallback=True, proposal_threshold=.25,
             acceptance_threshold=.70, legacy_crop=False,
         ))
-        process = psutil.Process()
+        process = psutil.Process() if psutil is not None else None
         pipe.send({"opencv": cv2.__version__, "onnxruntime": ort.__version__})
         with TemporaryDirectory(prefix="phosca-comparison-") as directory:
             while (path := pipe.recv()) is not None:
@@ -76,12 +119,7 @@ def _worker(root: Path, pipe: Connection) -> None:
                 proposals = [(item.bounding_box, item.mask, item.geometry_valid) for item in result.detections]
                 crops = _render_crops(image, proposals, settings, Path(directory), protected=regions)
                 wall, cpu = perf_counter() - wall, process_time() - cpu
-                memory = process.memory_info()
-                peak = getattr(memory, "peak_wset", None)
-                if peak is None and sys.platform.startswith("linux"):
-                    import resource
-
-                    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+                peak = _process_peak_rss_bytes(process)
                 pipe.send({
                     "size": list(image.shape[1::-1]),
                     "wall_ms": round(wall * 1000, 3),

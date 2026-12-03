@@ -5,7 +5,9 @@ from dataclasses import asdict, dataclass, replace
 import cv2
 import numpy as np
 
+from app.pipeline.edge_ownership import PageSubstrateModel, sample_lab_float32
 from app.pipeline.geometry import rectify_crop_quad
+from app.pipeline.print_edges import _paper_stock
 from app.pipeline.protected_regions import region_box_in_pixels
 
 
@@ -153,6 +155,111 @@ def _fit_seam(samples: np.ndarray, columns: np.ndarray, start: int, end: int) ->
 
 def _is_pale_paper(color: tuple[int, int, int]) -> bool:
     return min(color) >= 145 and max(color) - min(color) <= 55
+
+
+def motif_has_second_stock_band(image: np.ndarray, outer: np.ndarray, motif: np.ndarray) -> bool:
+    """A one-sided pale vignette can survive a comparison of the motif sides with each other."""
+    def collars(quad, depths):
+        sides = np.roll(quad, -1, axis=0) - quad
+        normals = np.column_stack((-sides[:, 1], sides[:, 0])) / np.linalg.norm(sides, axis=1)[:, None]
+        centers = quad[:, None] + np.linspace(.14, .86, 48, dtype=np.float32)[:, None] * sides[:, None]
+        points = centers[:, :, None] + np.float32(depths)[:, None] * normals[:, None, None]
+        if np.any((points < 0) | (points > np.array(image.shape[1::-1]) - 1)):
+            return None
+        return sample_lab_float32(image, points)
+
+    edge = collars(outer, [-2.5, 3, 4, 5])
+    if edge is None:
+        return False
+    stock = np.median(edge[:, :, 1:], axis=(0, 1, 2))
+    spread = np.linalg.norm(edge[:, :, 1:] - stock, axis=3)
+    if (not _paper_stock(stock) or (np.percentile(spread, 75, axis=(1, 2)) > 4.5).any()
+            or (np.mean(np.linalg.norm(edge[:, :, 0] - stock, axis=2) >= 2.5, axis=1) < .72).any()):
+        return False
+    band = collars(motif, [-2.5, -3.5, -4.5])
+    if band is None:
+        return False
+    shift = band - stock
+    direction = np.median(shift, axis=(1, 2))
+    strength = np.linalg.norm(direction, axis=1)
+    projection = np.sum(shift * direction[:, None, None], axis=3) / np.maximum(strength[:, None, None], .01)
+    threshold = np.maximum(2.2, 4 * 1.4826 * np.median(spread, axis=(1, 2)))
+    return bool(np.any((strength <= 24) & ((projection.min(axis=2) >= threshold[:, None]).mean(axis=1) >= .72)))
+
+
+def recover_native_paper_motif(
+    image: np.ndarray, outer: np.ndarray, inner: np.ndarray | None, substrate: PageSubstrateModel | None,
+) -> np.ndarray | None:
+    """Fit the first sustained departure from the native stock on every side."""
+    sides = np.roll(outer, -1, axis=0) - outer
+    lengths = np.linalg.norm(sides, axis=1)
+    lines, stocks = [], []
+    for i, (start, side, length) in enumerate(zip(outer, sides, lengths, strict=True)):
+        normal = np.float32([-side[1], side[0]]) / length
+        rays = start + np.linspace(.075, .925, 96, dtype=np.float32)[:, None] * side
+        reach = .12 * lengths[(i + 1) % 4]
+        if inner is not None:
+            reach = np.max((inner[[i, (i + 1) % 4]] - start) @ normal) + 2
+        if not 5 <= reach <= .38 * lengths[(i + 1) % 4]:
+            return None
+        depths = np.arange(-3, int(np.ceil(reach)) + 13, dtype=np.float32)
+        pts = rays[:, None] + depths[:, None] * normal
+        if np.any((pts < 0) | (pts > np.array(image.shape[1::-1]) - 1)):
+            return None
+        lab = sample_lab_float32(image, pts)
+        band = lab[:, 6:9]  # 3..5 source pixels inside the fitted print
+        stock = np.median(band, axis=(0, 1))
+        residual = np.linalg.norm(band - stock, axis=2)
+        sigma = 1.4826 * np.median(residual)
+        threshold = max(2.2, 4 * sigma)
+        backing = np.median(lab[:, :2], axis=1)
+        if (not _paper_stock(stock) or np.percentile(residual, 80) > 4.5
+                or np.mean(np.linalg.norm(backing - stock, axis=1) >= max(2.5, threshold)) < .72):
+            return None
+        if substrate is not None and substrate.available:
+            if np.median(substrate.distance(band, pts[:, 6:9])) < max(2.5, 3.5 * sigma):
+                return None
+        stocks.append(stock)
+        cells = np.flatnonzero((depths >= 5) & (depths <= reach))
+        outside = np.median(lab[:, cells[:, None] + [-4, -3, -2]], axis=2)
+        inside = np.median(lab[:, cells[:, None] + [2, 3, 4]], axis=2)
+        delta = inside - outside
+        amplitude = np.linalg.norm(delta, axis=2)
+        scale = np.maximum(amplitude ** 2, .001)
+        before = np.sum((lab[:, cells] - outside) * delta, axis=2) / scale
+        after = np.sum((lab[:, cells + 1] - outside) * delta, axis=2) / scale
+        crossings = ((amplitude >= threshold) & (before < .5) & (after >= .5)
+                     & (np.linalg.norm(outside - stock, axis=2) <= max(1.5, 2.5 * sigma)))
+        # Ink rulings return to the original paper further along the same ray.
+        paper = np.linalg.norm(lab - stock, axis=2) < max(1.5, .65 * threshold)
+        returns = np.logical_or.accumulate((paper[:, :-1] & paper[:, 1:])[:, ::-1], axis=1)[:, ::-1]
+        crossings &= ~returns[:, cells + 3]
+        rows = np.flatnonzero(crossings.any(axis=1))
+        if len(rows) < .72 * len(rays):
+            return None
+        col = crossings[rows].argmax(axis=1)
+        fraction = (.5 - before[rows, col]) / np.maximum(after[rows, col] - before[rows, col], .001)
+        points = rays[rows] + (depths[cells[col]] + fraction + .5)[:, None] * normal
+        vx, vy, x, y = cv2.fitLine(points.astype(np.float32), cv2.DIST_HUBER, 0, .01, .01).ravel()
+        line = np.float64([-vy, vx, vy*x - vx*y])
+        errors = np.abs(points @ line[:2] + line[2])
+        supported = np.zeros(len(rays), bool)
+        supported[rows] = errors <= 1.1
+        if (supported.mean() < .72 or any(q.mean() < .55 for q in np.array_split(supported, 4))
+                or np.percentile(errors, 90) > 1.05):
+            return None
+        lines.append(line)
+    if max(np.linalg.norm(a - b) for a in stocks for b in stocks) > 8:
+        return None
+    intersections = np.cross(np.roll(lines, 1, axis=0), lines)
+    if np.any(np.abs(intersections[:, 2]) < 1e-6):
+        return None
+    result = np.float32(intersections[:, :2] / intersections[:, 2:])
+    if (not cv2.isContourConvex(result) or cv2.contourArea(result, oriented=True) <= 0
+            or any(cv2.pointPolygonTest(outer, tuple(pt), True) < 2.5 for pt in result)
+            or inner is not None and any(cv2.pointPolygonTest(result, tuple(pt), True) < -1.1 for pt in inner)):
+        return None
+    return result
 
 
 def wide_paper_motif_proposal(image: np.ndarray) -> np.ndarray | None:

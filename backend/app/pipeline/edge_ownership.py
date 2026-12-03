@@ -8,13 +8,21 @@ outer print paper rims.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, replace
+from hashlib import sha256
+from threading import Lock
+from typing import TypeVar
+from weakref import ref
 
 import cv2
 import numpy as np
+
+_Measurement = TypeVar("_Measurement")
 
 
 def sample_lab_float32(image: np.ndarray, coordinates: np.ndarray) -> np.ndarray:
@@ -55,6 +63,10 @@ class PageSubstrateModel:
     height: int
     free_fraction: float
 
+    def cache_key(self) -> tuple:
+        return (self.available, self.plane.tobytes(), self.median_lab.tobytes(),
+                self.residual_p85, self.width, self.height, self.free_fraction)
+
     def is_pale(self) -> bool:
         return bool(
             self.available
@@ -78,6 +90,53 @@ class PageSubstrateModel:
         if not self.available:
             return ceiling
         return float(np.clip(scale * self.residual_p85 + 0.85, floor, ceiling))
+
+
+class PageMeasurementCache:
+    """Bounded source measurements. Never retain pages or share mutable evidence with callers."""
+
+    _source = ContextVar("active_page_measurement", default=None)
+
+    def __init__(self) -> None:
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    @classmethod
+    def enter_page(cls, image: np.ndarray):
+        scope = cls._source.get()
+        if scope is not None and scope[0] is image:
+            return None
+        signature = (id(image), image.shape, image.strides, image.dtype.str, sha256(np.ascontiguousarray(image)).digest())
+        return cls._source.set((image, signature))
+
+    @classmethod
+    def exit_page(cls, token) -> None:
+        if token is not None:
+            cls._source.reset(token)
+
+    def measure(self, image: np.ndarray, key: tuple, compute: Callable[[], _Measurement]) -> _Measurement:
+        # A one-pixel edit at a motif corner can change ownership on an otherwise identical page.
+        scope = self._source.get()
+        if scope is None or scope[0] is not image:
+            signature = (id(image), image.shape, image.strides, image.dtype.str, sha256(np.ascontiguousarray(image)).digest())
+            scope = (image, signature)
+        key = (scope[1], key)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[0]() is image:
+                self._entries.move_to_end(key)
+                return deepcopy(entry[1])
+        token = self._source.set(scope)
+        try:
+            value = deepcopy(compute())
+        finally:
+            self._source.reset(token)
+        with self._lock:
+            self._entries[key] = (ref(image), value)
+            self._entries.move_to_end(key)
+            if len(self._entries) > 64:
+                self._entries.popitem(last=False)
+        return deepcopy(value)
 
 
 def _empty_substrate(width: int, height: int) -> PageSubstrateModel:
@@ -268,9 +327,11 @@ _peer_edge_cache: ContextVar[
 @contextmanager
 def cache_peer_optical_edges(image: np.ndarray, substrate: PageSubstrateModel | None):
     token = _peer_edge_cache.set((image, substrate, {}))
+    page_token = PageMeasurementCache.enter_page(image)
     try:
         yield
     finally:
+        PageMeasurementCache.exit_page(page_token)
         _peer_edge_cache.reset(token)
 
 
@@ -313,14 +374,8 @@ def _fit_peer_optical_edges(
     image: np.ndarray, pts: np.ndarray, substrate: PageSubstrateModel | None,
 ) -> list[PeerOpticalEdge]:
     from app.pipeline.geometry import order_quad_cyclic, quad_from_polygon
-    from app.pipeline.print_edges import (
-        _line_endpoints,
-        _observe_print_rim,
-        _pale_outside_strip,
-        _side_line,
-    )
+    from app.pipeline.print_edges import _initial_print_sides, _line_endpoints
 
-    edges: list[PeerOpticalEdge] = []
     try:
         peer_quad = order_quad_cyclic(pts if len(pts) == 4 else quad_from_polygon(pts)[0])
     except (ValueError, cv2.error):
@@ -331,81 +386,17 @@ def _fit_peer_optical_edges(
     radius = min(56, max(4, round(float(peer_sides.min()) * 0.042)))
     wider = min(130, round(float(peer_sides.min()) * 0.112))
 
-    fitted: list[tuple[np.ndarray | None, np.ndarray, np.ndarray, np.ndarray, bool]] = []
-    rings: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-    for side_idx in range(4):
-        start = peer_quad[side_idx]
-        end = peer_quad[(side_idx + 1) % 4]
+    fitted, _, _ = _initial_print_sides(image, peer_quad, radius, wider, substrate, ())
+    edges = []
+    for side_idx, (line, _) in enumerate(fitted):
+        start, end = peer_quad[[side_idx, (side_idx + 1) % 4]]
         tangent = end - start
-        length = float(np.linalg.norm(tangent))
-        if length < 12.0:
-            continue
-        inward = np.array([-tangent[1], tangent[0]], dtype=np.float32) / length
-        line, res = _side_line(image, start, end, radius)
-        opt_line = None
-        measured = False
-        if line is not None:
-            # Undo the +0.5 inward pixel-center shift to obtain the exact optical crossing.
-            first, last = _line_endpoints(start, end, line)
-            opt_first = first - 0.5 * inward
-            opt_last = last - 0.5 * inward
-            opt_line = _optical_line_from_endpoints(opt_first, opt_last, inward)
-            measured = opt_line is not None
-            # Also check whether the peer's proposal started inside its motif (pale rim outside).
-            if wider >= radius + 4 and not res["ambiguous"] and _pale_outside_strip(image, first, last):
-                alt, _ = _side_line(image, first, last, wider, outward_only=True)
-                obs = None if alt is None else _observe_print_rim(
-                    image, first, last, alt, minimum_transition=5, substrate=substrate,
-                )
-                if obs is not None:
-                    color, _ = obs
-                    af, al = _line_endpoints(first, last, alt)
-                    a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
-                    if a_opt is not None:
-                        rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
-            fitted.append((opt_line, opt_first, opt_last, inward, measured))
-        else:
-            if wider >= radius + 4 and not res["ambiguous"]:
-                alt, _ = _side_line(image, start, end, wider, outward_only=True)
-                obs = None if alt is None else _observe_print_rim(
-                    image, start, end, alt, minimum_transition=8, substrate=substrate,
-                )
-                if obs is not None:
-                    color, _ = obs
-                    af, al = _line_endpoints(start, end, alt)
-                    a_opt = _optical_line_from_endpoints(af - 0.5 * inward, al - 0.5 * inward, inward)
-                    if a_opt is not None:
-                        rings[side_idx] = (a_opt, af - 0.5 * inward, al - 0.5 * inward, color)
-            fallback = _optical_line_from_endpoints(start - 0.5 * inward, end - 0.5 * inward, inward)
-            fitted.append((fallback, start - 0.5 * inward, end - 0.5 * inward, inward, False))
-
-    # Promote coherent multi-side pale print rims (handles neighbor masks that started inside motif).
-    if len(rings) >= 2:
-        coherent = max(
-            (
-                [idx for idx, (*_, col) in rings.items() if float(np.linalg.norm(col - seed)) <= 14.0]
-                for *_, seed in rings.values()
-            ),
-            key=len,
-        )
-        if len(coherent) >= 2:
-            for idx in coherent:
-                a_opt, af, al, _ = rings[idx]
-                fitted[idx] = (a_opt, af, al, fitted[idx][3], True)
-
-    for side_idx, (opt_line, opt_first, opt_last, inward, measured) in enumerate(fitted):
-        if opt_line is not None:
-            edges.append(
-                PeerOpticalEdge(
-                    line_optical=opt_line,
-                    start=opt_first.astype(np.float32),
-                    end=opt_last.astype(np.float32),
-                    inward=inward.astype(np.float32),
-                    peer_index=0,
-                    side_index=side_idx,
-                    measured=measured,
-                )
-            )
+        inward = np.float32([-tangent[1], tangent[0]]) / peer_sides[side_idx]
+        first, last = _line_endpoints(start, end, line) if line is not None else (start, end)
+        first, last = first - .5 * inward, last - .5 * inward
+        optical = _optical_line_from_endpoints(first, last, inward)
+        if optical is not None:
+            edges.append(PeerOpticalEdge(optical, first, last, inward, 0, side_idx, line is not None))
     return edges
 
 
@@ -593,24 +584,27 @@ def check_foreign_edge_claim(
     # 1. Check direct optical-edge collision against any opposing peer edge.
     best_peer: tuple[float, PeerOpticalEdge, float] | None = None
     for peer in peer_edges:
-        if float(np.dot(inward, peer.inward)) > -0.88:
+        normal_dot = float(peer.line_optical[:2] @ inward)
+        if normal_dot >= -0.88:
             continue
-        p_t0 = float(np.dot(peer.start - opt_first, along))
-        p_t1 = float(np.dot(peer.end - opt_first, along))
+        p_t0 = float(np.dot(peer.start - proposal_start, along))
+        p_t1 = float(np.dot(peer.end - proposal_start, along))
         lo = max(0.0, min(p_t0, p_t1))
         hi = min(length, max(p_t0, p_t1))
         if hi - lo < 0.25 * length:
             continue
-        span_pts = opt_first + np.linspace(lo, hi, 24, dtype=np.float32)[:, None] * along
+        span_pts = proposal_start + np.linspace(lo, hi, 24, dtype=np.float32)[:, None] * along
+        candidate_offsets = -_signed_distance_to_line(span_pts, opt_line) / (opt_line[:2] @ inward)
         # Distance from target optical edge to peer optical edge (positive = inside peer).
-        dist_to_peer = _signed_distance_to_line(span_pts, peer.line_optical)
+        signed = _signed_distance_to_line(span_pts, peer.line_optical)
+        dist_to_peer = signed + candidate_offsets * normal_dot
         mean_abs_dist = float(np.mean(np.abs(dist_to_peer)))
         # Either exact shared optical edge (<= 1.75 px) OR target crossed into the peer.
         if mean_abs_dist <= 1.75 or float(np.mean(dist_to_peer)) > 0.75:
             # Compute peer's optical offset relative to target's proposal along target's inward vector.
-            peer_offset_at_mid = cand_opt_offset - float(np.median(dist_to_peer))
+            peer_offset_bound = float(np.percentile(-signed / normal_dot, 85))
             if best_peer is None or mean_abs_dist < best_peer[0]:
-                best_peer = (mean_abs_dist, peer, peer_offset_at_mid)
+                best_peer = (mean_abs_dist, peer, peer_offset_bound)
 
     if best_peer is not None:
         mean_abs_dist, peer, peer_opt_offset = best_peer

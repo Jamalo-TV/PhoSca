@@ -10,6 +10,7 @@ import numpy as np
 
 from app.config import Settings
 from app.pipeline.album_windows import ALBUM_WINDOW_OCCLUDED, ALBUM_WINDOW_SOURCE, ALBUM_WINDOW_STOCK_UNCERTAIN, album_window_leaves
+from app.pipeline.edge_ownership import PageSubstrateModel, estimate_page_substrate, sample_lab_float32
 from app.pipeline.geometry import (
     PolygonOverlap,
     normalized_polygon_overlap,
@@ -21,11 +22,15 @@ from app.pipeline.geometry import (
 from app.pipeline.image_ops import normalized_box_to_pixels, pixel_box_to_normalized
 from app.pipeline.mounted_prints import mounted_print_evidence
 from app.pipeline.page_deskew import album_rotation, deskewed_view
-from app.pipeline.print_edges import _is_pale_stock, refine_print_boundary
+from app.pipeline.print_edges import (
+    _edge_band, _is_pale_stock, _observe_print_rim, _paper_stock, continuous_motif_rim,
+    print_corner_coverage, refine_print_boundary, rounded_stock_detected, rounded_stock_geometry,
+)
 from app.pipeline.print_gaps import measured_gap_prints
 from app.pipeline.quality import evaluate_segmentation_geometry
 from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
+    DETECTION_MAX_DIM,
     SOURCE_CONTOUR_REVISION,
     paper_and_edge_rejection_reasons,
     paper_around_nested_print,
@@ -133,6 +138,23 @@ def _clamp_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
     clipped[:, 0] = np.clip(clipped[:, 0], 0, max(0, width - 1))
     clipped[:, 1] = np.clip(clipped[:, 1], 0, max(0, height - 1))
     return clipped
+
+
+def _detection_view(image: np.ndarray) -> np.ndarray:
+    height, width = image.shape[:2]
+    if max(width, height) <= DETECTION_MAX_DIM:
+        return image
+    scale = DETECTION_MAX_DIM / max(width, height)
+    size = max(1, round(width * scale)), max(1, round(height * scale))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+
+def _native_pixel_centers(points: np.ndarray, work_size: tuple[int, int], native_size: tuple[int, int]) -> np.ndarray:
+    if work_size == native_size:
+        return points
+    work, native = np.float32(work_size), np.float32(native_size)
+    mapped = (points + .5) / (work / native) - .5
+    return np.where(points <= .5, 0., np.where(points >= work - 1.5, native - 1, mapped))
 
 
 def _normalized_polygon(points: np.ndarray, width: int, height: int) -> list[dict[str, float]]:
@@ -872,7 +894,7 @@ def _find_line_pair_candidates(image: np.ndarray, min_area_ratio: float) -> list
     return candidates
 
 
-def _find_contrast_candidates(image: np.ndarray, min_area_ratio: float) -> list[_ContourCandidate]:
+def _find_contrast_candidates(image: np.ndarray, min_area_ratio: float, scale: float = 1.) -> list[_ContourCandidate]:
     height, width = image.shape[:2]
     image_area = width * height
     candidates: list[_ContourCandidate] = []
@@ -884,7 +906,8 @@ def _find_contrast_candidates(image: np.ndarray, min_area_ratio: float) -> list[
     color_distance = np.linalg.norm(lab - background, axis=2)
     median_distance = float(np.median(color_distance))
     mad = float(np.median(np.abs(color_distance - median_distance)))
-    distance_threshold = median_distance + max(12.0, 2.8 * mad)
+    # Area averaging attenuates the local color peaks that connect a print's faint corners.
+    distance_threshold = median_distance + max(12.0, 2.8 * mad * scale)
     saturation = hsv[:, :, 1].astype(np.float32)
     saturation_threshold = float(np.median(saturation)) + 24.0
 
@@ -913,12 +936,19 @@ def _find_contrast_candidates(image: np.ndarray, min_area_ratio: float) -> list[
     return candidates
 
 
-def _component_has_print_stock(lab: np.ndarray, quad: np.ndarray, background: np.ndarray, threshold: float) -> bool:
+def _component_has_print_stock(
+    image: np.ndarray, quad: np.ndarray, background: np.ndarray, threshold: float, offset: float = 2,
+) -> bool:
+    x, y, w, h = cv2.boundingRect(quad)
+    pad = int(np.ceil(offset)) + 1
+    left, top = max(0, x - pad), max(0, y - pad)
+    lab = cv2.cvtColor(image[top:y + h + pad, left:x + w + pad], cv2.COLOR_BGR2LAB)
+    quad = quad - np.float32([left, top])
     edges = np.roll(quad, -1, axis=0) - quad
     inward = np.column_stack((-edges[:, 1], edges[:, 0]))
     inward /= np.linalg.norm(inward, axis=1, keepdims=True)
     points = quad[:, None] + np.linspace(.12, .88, 30, dtype=np.float32)[None, :, None] * edges[:, None]
-    offsets = points[:, None] + np.float32([2, -2])[None, :, None, None] * inward[:, None, None]
+    offsets = points[:, None] + np.float32([offset, -offset])[None, :, None, None] * inward[:, None, None]
     coords = offsets.reshape(8, -1, 2)
     if np.any((coords < 0) | (coords > np.array(lab.shape[1::-1]) - 1)):
         return False
@@ -941,10 +971,13 @@ def _component_has_print_stock(lab: np.ndarray, quad: np.ndarray, background: np
 
 def _find_separated_contrast_prints(image: np.ndarray, settings: Settings) -> list[SegmentationDetection]:
     height, width = image.shape[:2]
-    area = width * height
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    work = _detection_view(image)
+    work_size = work.shape[1::-1]
+    stock_offset = 2 * max(width / work_size[0], height / work_size[1])
+    area = work_size[0] * work_size[1]
+    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
     background, _ = _frame_background_lab_model(lab)
-    squared_distance = np.zeros((height, width), np.float32)
+    squared_distance = np.zeros(lab.shape[:2], np.float32)
     for index, tone in enumerate(background):
         difference = lab[:, :, index].astype(np.float32) - tone
         np.square(difference, out=difference)
@@ -960,13 +993,15 @@ def _find_separated_contrast_prints(image: np.ndarray, settings: Settings) -> li
         seed = cv2.approxPolyDP(contour, .024 * cv2.arcLength(contour, True), True).reshape(-1, 2)
         if len(seed) != 4 or not cv2.isContourConvex(seed):
             continue
-        seed = order_quad_cyclic(seed)
-        if not _component_has_print_stock(lab, seed, background, threshold):
+        small_seed = order_quad_cyclic(seed)
+        seed = _native_pixel_centers(small_seed, work_size, (width, height))
+        if (not _component_has_print_stock(image, seed, background, threshold, stock_offset)
+                and (work is image or not _component_has_print_stock(work, small_seed, background, threshold))):
             continue
         quad, sides, reasons = refine_print_boundary(image, seed)
         if quad is None or reasons or any(
             side["support"] < .80 or (side["corner_support"] or 0) < .60 for side in sides.values()
-        ) or not _component_has_print_stock(lab, quad, background, threshold):
+        ) or not _component_has_print_stock(image, quad, background, threshold, stock_offset):
             continue
         detection = _make_detection(
             box={}, points=quad, confidence=min(.98, min(side["support"] for side in sides.values())),
@@ -978,7 +1013,7 @@ def _find_separated_contrast_prints(image: np.ndarray, settings: Settings) -> li
     return candidates
 
 
-def _find_contour_candidates(image: np.ndarray, min_area_ratio: float) -> list[_ContourCandidate]:
+def _find_contour_candidates(image: np.ndarray, min_area_ratio: float, scale: float = 1.) -> list[_ContourCandidate]:
     height, width = image.shape[:2]
     image_area = width * height
     gray = _enhanced_gray(image)
@@ -1010,7 +1045,7 @@ def _find_contour_candidates(image: np.ndarray, min_area_ratio: float) -> list[_
             if candidate is not None:
                 candidates.append(candidate)
 
-    candidates.extend(_find_contrast_candidates(image, min_area_ratio))
+    candidates.extend(_find_contrast_candidates(image, min_area_ratio, scale))
     if not candidates:
         candidates.extend(_find_line_pair_candidates(image, min_area_ratio))
     return candidates
@@ -1102,6 +1137,7 @@ def _detection_polygon(detection: SegmentationDetection) -> np.ndarray:
 
 
 def _boundary_inputs(image: np.ndarray) -> tuple[np.ndarray, tuple[np.ndarray, float], np.ndarray]:
+    image = _detection_view(image)
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     # Give printed borders with two Canny responses a narrow scoring tolerance.
     tolerant_edges = cv2.dilate(_edge_support_map(image), np.ones((5, 5), dtype=np.uint8), iterations=1)
@@ -1114,7 +1150,7 @@ def _detection_boundary_evidence(
     lab_background: tuple[np.ndarray, float],
     tolerant_edge_map: np.ndarray,
 ) -> dict[str, float]:
-    """Score full-resolution physical-boundary evidence for any proposal source."""
+    """Score physical-boundary evidence in the coordinate system of the evidence maps."""
     height, width = lab.shape[:2]
     try:
         polygon = normalized_vertices_to_pixels(_detection_polygon(detection), width, height)
@@ -1239,10 +1275,10 @@ def fuse_candidate_evidence(
     classical_detections: list[SegmentationDetection],
     *,
     model_evidence: dict[int, dict[str, float]] | None = None,
+    inputs: tuple[np.ndarray, tuple[np.ndarray, float], np.ndarray] | None = None,
 ) -> tuple[list[SegmentationDetection], dict]:
     """Fuse proposal sources after assessment, preserving real overlapping instances."""
     records: list[dict] = []
-    inputs = None
     for family, detections in (("model", model_detections), ("classical", classical_detections)):
         for index, detection in enumerate(detections):
             if family == "model" and model_evidence is not None:
@@ -1501,12 +1537,17 @@ def detect_photos_classical(
     max_line_refinement_pixels: int | None = None,
 ) -> SegmentationResult:
     started = perf_counter()
+    native_height, native_width = image.shape[:2]
+    image = _detection_view(image)
     height, width = image.shape[:2]
+    area_gain = (width / native_width) * (height / native_height)
+    if max_line_refinement_pixels is not None:
+        max_line_refinement_pixels = int(max_line_refinement_pixels * area_gain)
     image_area = width * height
     edge_map = _edge_support_map(image)
     # Do not consolidate by area before candidate assessment.  Containers are
     # frequently larger than the true prints and used to erase them here.
-    filtered_contours = _find_contour_candidates(image, min_area_ratio)
+    filtered_contours = _find_contour_candidates(image, min_area_ratio, area_gain ** .5)
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     lab_background = _frame_background_lab_model(lab)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -1530,8 +1571,9 @@ def detect_photos_classical(
         else:
             unrefined_candidates += 1
         polygon_points = _clamp_points(polygon_points, width, height)
-        x, y, w, h = cv2.boundingRect(polygon_points.astype(np.int32))
-        contour_width, contour_height = _quadrilateral_geometry_dimensions(polygon_points, w, h)
+        native_points = _native_pixel_centers(polygon_points, (width, height), (native_width, native_height))
+        x, y, w, h = cv2.boundingRect(native_points.astype(np.int32))
+        contour_width, contour_height = _quadrilateral_geometry_dimensions(native_points, w, h)
         quality = evaluate_segmentation_geometry(
             contour_width,
             contour_height,
@@ -1559,9 +1601,9 @@ def detect_photos_classical(
             continue
         detections.append(
             SegmentationDetection(
-                bounding_box=pixel_box_to_normalized(x, y, w, h, width, height),
+                bounding_box=pixel_box_to_normalized(x, y, w, h, native_width, native_height),
                 mask={
-                    "polygon": _normalized_polygon(polygon_points, width, height),
+                    "polygon": _normalized_polygon(native_points, native_width, native_height),
                     "source": polygon_source,
                     "detector_source": candidate.source,
                     "corner_refinement": "line_segments" if refined_by_lines else "contour",
@@ -1870,6 +1912,15 @@ def _make_detection(
     )
 
 
+def _proposal_overlap(first: np.ndarray, second: np.ndarray) -> PolygonOverlap:
+    if min(np.ptp(first, axis=0).min(), np.ptp(second, axis=0).min()) < .08:
+        origin = np.minimum(first.min(axis=0), second.min(axis=0))
+        span = np.maximum(first.max(axis=0), second.max(axis=0)) - origin
+        if np.all(span > 0):
+            first, second = (first - origin) / span, (second - origin) / span
+    return normalized_polygon_overlap(first, second)
+
+
 def _nms_detections(detections: list[SegmentationDetection], threshold: float = 0.80) -> list[SegmentationDetection]:
     """Suppress only mask-level duplicates, not merely overlapping boxes."""
     selected: list[SegmentationDetection] = []
@@ -1880,7 +1931,7 @@ def _nms_detections(detections: list[SegmentationDetection], threshold: float = 
             box_iou, box_overlap_min, _, _ = _normalized_box_overlap(detection.bounding_box, kept.bounding_box)
             if box_iou < 0.35 and box_overlap_min < 0.70:
                 continue
-            overlap = normalized_polygon_overlap(candidate_polygon, _detection_polygon(kept))
+            overlap = _proposal_overlap(candidate_polygon, _detection_polygon(kept))
             if overlap.iou > threshold or (
                 min(overlap.first_containment, overlap.second_containment) > 0.92 and box_overlap_min > 0.92
             ):
@@ -2046,7 +2097,7 @@ def _fuse_dense_views(
         box_iou, containment, *_ = _normalized_box_overlap(detections[first].bounding_box, detections[second].bounding_box)
         if box_iou < .35 and containment < .774:
             return box_iou, False
-        overlap = normalized_polygon_overlap(polygons[first], polygons[second])
+        overlap = _proposal_overlap(polygons[first], polygons[second])
         return box_iou, overlap.iou >= .50 or max(overlap.first_containment, overlap.second_containment) >= .86
 
     agreements = [{view} for view in view_ids]
@@ -2088,10 +2139,11 @@ def _recover_dense_prints(
 ) -> tuple[list[SegmentationDetection], dict[int, dict[str, float]], dict]:
     height, width = image.shape[:2]
     grid = 2
-    if model_size is not None:
+    if model_size is not None and detections:
+        transform = _build_letterbox_transform(width, height, *model_size)
         predicted_size = np.median([min(
-            (item.bounding_box["x2"] - item.bounding_box["x1"]) * model_size[0],
-            (item.bounding_box["y2"] - item.bounding_box["y1"]) * model_size[1],
+            (item.bounding_box["x2"] - item.bounding_box["x1"]) * transform.resized_width,
+            (item.bounding_box["y2"] - item.bounding_box["y1"]) * transform.resized_height,
         ) for item in detections]) / .70
         if predicted_size < 140:
             grid = 3
@@ -2142,7 +2194,7 @@ def _project_deskewed_detection(
 def _deskew_retry(
     image: np.ndarray, source: np.ndarray | None, angle: float, initial: list[SegmentationDetection],
     initial_evidence: dict[int, dict[str, float]], inputs: tuple[np.ndarray, tuple[np.ndarray, float], np.ndarray],
-    infer: Callable[[np.ndarray], list[SegmentationDetection]], settings: Settings,
+    infer: Callable[[np.ndarray], list[SegmentationDetection]], settings: Settings, *, model_size: tuple[int, int],
 ) -> tuple[list[SegmentationDetection], dict[int, dict[str, float]], dict]:
     from app.pipeline.enhancement import prepare_for_cutout
 
@@ -2152,7 +2204,7 @@ def _deskew_retry(
     rotated = infer(view)
     view_inputs = _boundary_inputs(view)
     rotated_evidence = {index: _detection_boundary_evidence(item, *view_inputs) for index, item in enumerate(rotated)}
-    rotated, _, tiles = _recover_dense_prints(view, rotated, rotated_evidence, infer, view_inputs)
+    rotated, _, tiles = _recover_dense_prints(view, rotated, rotated_evidence, infer, view_inputs, model_size=model_size)
     del view_inputs
 
     recovered = []
@@ -2202,6 +2254,23 @@ def refine_album_page_result(
             if index not in rejected and item.confidence < .55 and _plain_capture_backing(source_image, item.bounding_box):
                 rejected[index] = "plain_capture_backing"
 
+    if source_image is not None:
+        peers = [item for i, item in enumerate(result.detections) if i not in rejected and item.geometry_valid
+                 and item.confidence >= .75 and (item.mask.get("boundary_evidence", {}).get("score") or 0) >= .58]
+        photo_peers = [item for i, item in enumerate(result.detections) if i not in rejected and item.geometry_valid
+                       and item.confidence >= .60 and (item.mask.get("boundary_evidence", {}).get("score") or 0) >= .50]
+        for index, item in enumerate(result.detections):
+            if index in rejected:
+                continue
+            if peers and _unsupported_single_view(source_image, item, peers):
+                rejected[index] = "weak_single_view_proposal"
+            elif (item.confidence < .60 and (item.mask.get("boundary_evidence", {}).get("score") or 0) < .44
+                  and item.mask.get("detector_source") != "yolo_onnx_tiled"
+                  and len(item.mask.get("fusion", {}).get("proposal_families", [])) <= 1
+                  and any(_plain_capture_backing(source_image, item.bounding_box, _detection_polygon(peer))
+                          for peer in photo_peers)):
+                rejected[index] = "plain_capture_backing"
+
     height, width = image.shape[:2]
     detections = [detection for index, detection in enumerate(result.detections) if index not in rejected]
     for offset, (quad, polygon) in enumerate(zip(quads, mount_polygons, strict=True)):
@@ -2232,7 +2301,7 @@ def refine_album_page_result(
         return result
     detections = [
         replace(detection, mask=detection.mask | {"candidate_motif_polygon": nested[index][1]})
-        if index in nested else detection
+        if index in nested and nested[index][1] is not None else detection
         for index, detection in enumerate(detections) if index not in containers and index not in inner_indices
     ]
     detections.sort(key=lambda detection: (detection.bounding_box["y1"], detection.bounding_box["x1"]))
@@ -2242,15 +2311,38 @@ def refine_album_page_result(
         "mount_replacements": replacement_count,
         "page_proposal_rejections": rejected,
         "container_rejections": len(containers),
-        "concentric_mount_rejections": len(inner_indices),
+        "concentric_mount_rejections": sum(motif is not None for _, motif in nested.values()),
+        "shared_print_edge_rejections": sum(motif is None for _, motif in nested.values()),
     }
     return SegmentationResult(detections=detections, metadata=metadata)
 
 
-def _plain_capture_backing(image: np.ndarray, box: dict[str, float]) -> bool:
+def _unsupported_single_view(
+    image: np.ndarray, item: SegmentationDetection, peers: list[SegmentationDetection],
+) -> bool:
+    score = item.mask.get("boundary_evidence", {}).get("score") or 0
+    if (item.confidence >= .48 or score >= (.44 if item.geometry_valid else .50)
+            or len(item.mask.get("fusion", {}).get("proposal_families", [])) > 1
+            or item.mask.get("detector_source") == "yolo_onnx_tiled"):
+        return False
+    polygon = _detection_polygon(item)
+    if not any(_normalized_box_overlap(item.bounding_box, peer.bounding_box)[0] == 0
+               or _proposal_overlap(polygon, _detection_polygon(peer)).iou == 0 for peer in peers):
+        return False
+    try:
+        seed, _ = quad_from_polygon(normalized_vertices_to_pixels(polygon, *image.shape[1::-1]))
+        _, sides, _ = refine_print_boundary(image, seed)
+    except (ValueError, cv2.error):
+        return False
+    return sum((side.get("support") or 0) >= .78 for side in sides.values()) <= 1
+
+
+def _plain_capture_backing(image: np.ndarray, box: dict[str, float], peer: np.ndarray | None = None) -> bool:
     """Require uniform capture-edge material to continue through both short ends."""
     if box["y1"] <= .006 or box["y2"] >= .994:
         image = image.swapaxes(0, 1)
+        if peer is not None:
+            peer = peer[:, ::-1]
         left, top, right, bottom = (box[key] for key in ("y1", "x1", "y2", "x2"))
     else:
         left, top, right, bottom = (box[key] for key in ("x1", "y1", "x2", "y2"))
@@ -2264,13 +2356,65 @@ def _plain_capture_backing(image: np.ndarray, box: dict[str, float]) -> bool:
     if w <= 2 * inset or y < end or y + h + end > height:
         return False
     patch = image[y - end:y + h + end, x + inset:x + w - inset]
-    return bool(np.max(patch.max(axis=(0, 1)) - patch.min(axis=(0, 1))) <= 5)
+    if np.ptp(patch, axis=(0, 1)).max() <= 5:
+        return True
+    if peer is None:
+        return False
+    # A rotated print can enter the far edge of an otherwise uninterrupted scanner strip.
+    points = normalized_vertices_to_pixels(peer, width, height)
+    origin = np.array([x + inset, y - end])
+    if np.any(points.max(axis=0) < origin - 12) or np.any(points.min(axis=0) > origin + patch.shape[1::-1] + 12):
+        return False
+    try:
+        seed, _ = quad_from_polygon(points)
+        outline, sides, reasons = refine_print_boundary(image, seed, search_radius=12)
+    except (ValueError, cv2.error):
+        return False
+    if (outline is None or set(reasons) - {"PRINT_CORNERS_UNCERTAIN"}
+            or len(sides) != 4 or any(side["support"] < .80 for side in sides.values())):
+        return False
+    outline = np.rint(outline - origin).astype(np.int32)
+    occupied = cv2.fillPoly(np.zeros(patch.shape[:2], np.uint8), [outline], 1)
+    cv2.polylines(occupied, [outline], True, 1, 3)
+    if not 0 < occupied.mean() <= .10:
+        return False
+    return bool(np.ptp(patch[occupied == 0], axis=0).max() <= 5)
+
+
+def _shared_print_edges(image: np.ndarray, outer: np.ndarray, inner: np.ndarray) -> bool:
+    """A truncated view can share physical edges with a print and have no edge of its own."""
+    def distances(part: np.ndarray, whole: np.ndarray) -> np.ndarray:
+        edges = np.roll(part, -1, axis=0) - part
+        probes = part[:, None] + np.float32([.2, .8])[None, :, None] * edges[:, None]
+        return np.array([max(abs(cv2.pointPolygonTest(whole, tuple(map(float, p)), True)) for p in pair)
+                         for pair in probes])
+
+    short = np.linalg.norm(np.roll(outer, -1, axis=0) - outer, axis=1).min()
+    if (distances(inner, outer) <= .025 * short).sum() < 3:
+        return False
+    outline, sides, reasons = refine_print_boundary(image, outer)
+    if outline is None or reasons or len(sides) != 4 or any(s["support"] < .80 for s in sides.values()):
+        return False
+    fragment, sides, _ = refine_print_boundary(image, inner)
+    if fragment is None or len(sides) != 4:
+        return False
+    gap = distances(fragment, outline)
+    support = np.array([sides[key]["support"] for key in ("top", "right", "bottom", "left")])
+    shared = (gap <= 2.5) & (support >= .80)
+    free = gap > .06 * short
+    if not (shared & np.roll(shared, 2)).any() or not free.any() or np.any(support[free] >= .44):
+        return False
+    for start, end in zip(fragment[free], np.roll(fragment, -1, axis=0)[free], strict=True):
+        band = _edge_band(image, start, end, [-3, 3])
+        if band is None or np.percentile(np.linalg.norm(band[:, 0] - band[:, 1], axis=1), 85) > 8:
+            return False
+    return True
 
 
 def _concentric_mounted_prints(
     image: np.ndarray, detections: list[SegmentationDetection], rejected: set[int],
-) -> dict[int, tuple[int, list[dict[str, float]]]]:
-    from app.pipeline.print_edges import _backing_color, _stock_ring, continuous_motif_rim
+) -> dict[int, tuple[int, list[dict[str, float]] | None]]:
+    from app.pipeline.print_edges import _backing_color, _stock_ring
 
     polygons = [_detection_polygon(item) for item in detections]
     areas = [float(cv2.contourArea(polygon)) for polygon in polygons]
@@ -2285,7 +2429,7 @@ def _concentric_mounted_prints(
         for child, inner in enumerate(polygons):
             if child in used or not .32 * areas[index] <= areas[child] <= .85 * areas[index] or child == index:
                 continue
-            if np.any(inner.min(axis=0) < outer.min(axis=0)) or np.any(inner.max(axis=0) > outer.max(axis=0)):
+            if _normalized_box_overlap(detections[child].bounding_box, detections[index].bounding_box)[2] < .92:
                 continue
             if normalized_polygon_overlap(inner, outer).first_containment >= .92:
                 children.append(child)
@@ -2295,15 +2439,27 @@ def _concentric_mounted_prints(
         try:
             outer_quad, _ = quad_from_polygon(normalized_vertices_to_pixels(outer, width, height))
             inner_quad, _ = quad_from_polygon(normalized_vertices_to_pixels(polygons[child], width, height))
-            outline, _, outer_reasons = refine_print_boundary(image, outer_quad, search_radius=12)
+            if (normalized_polygon_overlap(polygons[child], outer).first_containment >= .97
+                    and _shared_print_edges(image, outer_quad, inner_quad)):
+                matches[index] = (child, None)
+                used.update((index, child))
+                continue
+            outline, sides, outer_reasons = refine_print_boundary(image, outer_quad, search_radius=12)
             motif, _, inner_reasons = refine_print_boundary(image, inner_quad, search_radius=8)
         except (ValueError, cv2.error):
             continue
-        if outline is None or motif is None or outer_reasons or inner_reasons:
+        if (outline is None or motif is None or inner_reasons or set(outer_reasons) - {"PRINT_CORNERS_UNCERTAIN"}
+                or len(sides) != 4 or any(side["support"] < .80 for side in sides.values())):
             continue
         if (not all(cv2.pointPolygonTest(outline, tuple(map(float, point)), True) > 4 for point in motif)
-                or not _stock_ring(image, outline, _backing_color(image)) or not continuous_motif_rim(image, motif)):
+                or not continuous_motif_rim(image, motif)):
             continue
+        if not _stock_ring(image, outline, _backing_color(image)):
+            neighbors = [normalized_vertices_to_pixels(p, width, height) for i, p in enumerate(polygons)
+                         if i not in (index, child) and i not in rejected]
+            substrate = estimate_page_substrate(image, [outline, *neighbors])
+            if not rounded_stock_detected(image, outline, list(sides.values()), neighbors, substrate):
+                continue
         matches[index] = (child, _normalized_polygon(motif, width, height))
         used.update((index, child))
     return matches
@@ -2536,11 +2692,109 @@ def _shared_source_growth(
     return bool(cv2.erode(shared, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0).any())
 
 
+def _enclosing_stock_outline(
+    image: np.ndarray, proposal: np.ndarray, neighbors: list[np.ndarray], substrate: PageSubstrateModel,
+    measured: tuple[np.ndarray, str] | None, regions: list[dict],
+) -> tuple[np.ndarray, np.ndarray | None] | None:
+    from app.pipeline.perspective import _outer_contour_hypothesis, _PRINT_BOUNDARY_SOURCE
+    from app.pipeline.protected_regions import validate_protected_regions
+
+    seed, _ = quad_from_polygon(proposal)
+    edges = np.roll(seed, -1, axis=0) - seed
+    lengths = np.linalg.norm(edges, axis=1)
+    outward = np.column_stack((edges[:, 1], -edges[:, 0])) / lengths[:, None]
+    colors = []
+    for start, edge in zip(seed, edges, strict=True):
+        band = _edge_band(image, start, start + edge, [-3, -5])
+        if band is not None:
+            tone = np.median(band, axis=(0, 1))
+            if (_paper_stock(tone)
+                    and np.mean(np.linalg.norm(band - tone, axis=2) <= 13) >= .75):
+                colors.append(tone)
+    if len(colors) < 2:
+        return None
+    colors = np.asarray(colors)
+    agreement = np.linalg.norm(colors[:, None] - colors, axis=2) <= 13
+    group = agreement[np.argmax(agreement.sum(axis=1))]
+    if group.sum() < 2:
+        return None
+    stock = np.median(colors[group], axis=0)
+    area = cv2.contourArea(seed)
+    height, width = image.shape[:2]
+
+    def encloses(quad: np.ndarray) -> bool:
+        return bool(cv2.isContourConvex(quad) and np.all((quad >= 0) & (quad <= [width - 1, height - 1]))
+                    and 1.10 * area <= cv2.contourArea(quad) <= 1.95 * area
+                    and cv2.intersectConvexConvex(seed, quad)[0] >= .97 * area
+                    and not any(cv2.intersectConvexConvex(quad, cv2.convexHull(n))[0] > 0 for n in neighbors))
+
+    def verified_stock(quad: np.ndarray) -> bool:
+        if not encloses(quad):
+            return False
+        if regions and not validate_protected_regions(quad, regions, width=width, height=height)["passed"]:
+            return False
+        # A near-diamond can change its canonical first corner as it expands.
+        quad = min((np.roll(quad, shift, axis=0) for shift in range(4)), key=lambda q: np.linalg.norm(q - seed))
+        lines = np.cross(np.column_stack((quad, np.ones(4))), np.column_stack((np.roll(quad, -1, axis=0), np.ones(4))))
+        rims = [_observe_print_rim(image, a, b, line, minimum_transition=5, substrate=substrate, neighbor_polygons=neighbors)
+                for a, b, line in zip(seed, np.roll(seed, -1, axis=0), lines, strict=True)]
+        return (sum(rim is not None and not rim[3] and np.linalg.norm(rim[0] - stock) <= 14 for rim in rims) >= 2
+                or sum(rim is not None and rim[2] <= 4.5 and np.linalg.norm(rim[0] - stock) <= 8 for rim in rims) >= 3)
+
+    if measured is not None and measured[1] == _PRINT_BOUNDARY_SOURCE and len(measured[0]) == 4 and verified_stock(measured[0]):
+        return measured[0], measured[0]
+
+    # Follow contiguous stock outward. The median over each side ignores narrow captions and corner holders.
+    along = seed[:, None] + np.linspace(.1, .9, 64, dtype=np.float32)[None, :, None] * edges[:, None]
+    distances = np.linspace(3, max(8., .45 * lengths.min()), 96, dtype=np.float32)
+    probes = along[:, :, None] + distances[None, None, :, None] * outward[:, None, None]
+    outside = ((np.linalg.norm(sample_lab_float32(image, probes) - stock, axis=3) > 16)
+               | np.any((probes < 0) | (probes > [width - 1, height - 1]), axis=3))
+    ends = outside[:, :, :-1] & outside[:, :, 1:]
+    shifts = np.zeros(4, np.float32)
+    for i, side in enumerate(ends):
+        traced = side.any(axis=1)
+        if traced.mean() >= .60:
+            shifts[i] = np.median(distances[side[traced].argmax(axis=1)])
+    if np.count_nonzero(shifts > 4.5) < 2:
+        return None
+    starts = seed + shifts[:, None] * outward
+    lines = np.cross(np.column_stack((starts, np.ones(4))), np.column_stack((starts + edges, np.ones(4))))
+    corners = np.cross(np.roll(lines, 1, axis=0), lines)
+    hypothesis = (corners[:, :2] / corners[:, 2:]).astype(np.float32)
+
+    def hypotheses():
+        yield seed  # Native fitting can already follow the model's four sides across the rim.
+        if encloses(hypothesis):
+            yield hypothesis
+        contour = _outer_contour_hypothesis(image, seed)
+        if contour is not None and encloses(contour):
+            yield contour
+
+    for candidate in hypotheses():
+        outline, sides, reasons = refine_print_boundary(image, candidate, neighbor_polygons=neighbors, substrate=substrate)
+        if outline is None or len(sides) != 4 or set(reasons) - {"PRINT_CORNERS_UNCERTAIN"}:
+            continue
+        is_rounded, rounded_outline = rounded_stock_geometry(image, outline, list(sides.values()), neighbors, substrate)
+        if reasons and not is_rounded:
+            continue
+        if verified_stock(outline):
+            if rounded_outline is not None and regions and not validate_protected_regions(
+                rounded_outline, regions, width=width, height=height,
+            )["passed"]:
+                rounded_outline = None
+            visible = None
+            if measured is None or cv2.contourArea(measured[0]) < 0.88 * cv2.contourArea(outline):
+                visible = rounded_outline if rounded_outline is not None else outline
+            return outline, visible
+    return None
+
+
 def _refine_source_contours(
     image: np.ndarray, result: SegmentationResult, settings: Settings, protected_regions: list[dict] | None,
 ) -> SegmentationResult:
-    from app.pipeline.edge_ownership import cache_peer_optical_edges, estimate_page_substrate
-    from app.pipeline.perspective import apply_refined_visibility, measure_detected_visibility
+    from app.pipeline.edge_ownership import cache_peer_optical_edges
+    from app.pipeline.perspective import _PRINT_BOUNDARY_SOURCE, apply_refined_visibility, measure_detected_visibility
     from app.pipeline.protected_regions import detect_protected_regions
 
     height, width = image.shape[:2]
@@ -2550,18 +2804,46 @@ def _refine_source_contours(
     originals = [normalized_vertices_to_pixels(_detection_polygon(item), width, height) for item in result.detections]
     substrate = estimate_page_substrate(image, originals) if originals else None
     candidates = {}
+    enclosing = {}
     with cache_peer_optical_edges(image, substrate):
         for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
             if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
                 continue
+            neighbors = [other for i, other in enumerate(originals) if i != index]
             measured = measure_detected_visibility(
-                image, item.mask, own, [other for i, other in enumerate(originals) if i != index], regions,
+                image, item.mask, own, neighbors, regions,
                 geometry_valid=item.geometry_valid, protect_regions=settings.enable_protected_region_guard,
                 enable_classical_retry=settings.enable_classical_segmentation_fallback,
                 page_substrate=substrate,
             )
             if measured is not None:
                 candidates[index] = measured
+        if settings.enable_classical_segmentation_fallback:
+            for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
+                if (item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE
+                        or not item.geometry_valid or item.confidence <= .75
+                        or item.mask.get("source") != "yolo_seg_mask" or item.mask.get("warp_quad")):
+                    continue
+                enclosing_neighbors = [
+                    candidates[i][0] if i in candidates else other
+                    for i, other in enumerate(originals) if i != index
+                ]
+                measured = candidates.get(index)
+                try:
+                    rescued = _enclosing_stock_outline(image, own, enclosing_neighbors, substrate, measured, regions)
+                except (ValueError, cv2.error):
+                    rescued = None
+                if rescued is not None:
+                    outline, visible = rescued
+                    outer = _make_detection(
+                        box=item.bounding_box, points=outline, confidence=item.confidence,
+                        image_width=width, image_height=height, settings=settings,
+                        source=item.mask["source"], detector_source=item.mask.get("detector_source", "yolo_onnx"),
+                    )
+                    if outer is not None and outer.geometry_valid:
+                        if visible is not None:
+                            candidates[index] = visible, _PRINT_BOUNDARY_SOURCE
+                        enclosing[index] = outer
     conflicts = set()
     for (i, (first, _)), (j, (second, _)) in combinations(candidates.items(), 2):
         if _shared_source_growth(originals[i], first, originals[j], second):
@@ -2572,6 +2854,18 @@ def _refine_source_contours(
         if index in conflicts:
             updated[index] = replace(item, review_reasons=[*item.review_reasons, "IMAGE_VISIBILITY_UNCERTAIN"])
         else:
+            if index in enclosing:
+                outer = enclosing[index]
+                seed, _ = quad_from_polygon(originals[index])
+                motif, _, reasons = refine_print_boundary(image, seed, search_radius=8)
+                if motif is not None and not reasons and continuous_motif_rim(image, motif):
+                    # Only an uninterrupted motif rim permits changing the cropper's seed.
+                    # Otherwise its original silhouette is still needed to detect occlusion.
+                    item = replace(item, mask=item.mask | {
+                        "proposal_polygon": item.mask["polygon"], "polygon": outer.mask["polygon"],
+                        "scores": (item.mask.get("scores") or {}) | outer.mask["scores"],
+                    })
+                item = replace(item, bounding_box=outer.bounding_box, aspect_ratio=outer.aspect_ratio)
             mask = apply_refined_visibility(item.mask, {
                 "refined_visible_polygon": _normalized_polygon(outline, width, height),
                 "refined_visibility_source": source,
@@ -2580,6 +2874,7 @@ def _refine_source_contours(
     return SegmentationResult(updated, {**result.metadata, "source_contour_refinement": {
         "revision": SOURCE_CONTOUR_REVISION,
         "refined_detections": len(candidates) - len(conflicts),
+        "enclosing_prints": len(enclosing.keys() - conflicts),
         "ownership_conflicts": len(conflicts),
     }})
 
@@ -2647,6 +2942,7 @@ def segment_album_page(
 
 def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarray | None = None) -> SegmentationResult:
     model_path = Path(settings.yolo_model_path)
+    inputs = None
     line_budget = min(3 * image.shape[0] * image.shape[1], 12_000_000) if settings.enable_precise_photo_crops else None
     metadata: dict = {
         "model_path": str(model_path),
@@ -2739,12 +3035,13 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                                 inputs = _boundary_inputs(image)
                             recovered, recovered_evidence, retry = _deskew_retry(
                                 image, source, angle, detections, model_evidence, inputs, lambda frame: infer(frame)[0], settings,
+                                model_size=(target_width, target_height),
                             )
                             metadata["deskew_inference"] = retry | {
                                 "runtime_ms": round((perf_counter() - retry_started) * 1000, 2),
                             }
                             if retry["selected"]:
-                                selected, fusion = fuse_candidate_evidence(image, recovered, [], model_evidence=recovered_evidence)
+                                selected, fusion = fuse_candidate_evidence(image, recovered, [], model_evidence=recovered_evidence, inputs=inputs)
                                 metadata["fusion"] = fusion
                                 return SegmentationResult(detections=selected, metadata=metadata)
                     except Exception as exc:  # Keep the original inference path if deskew cannot be evaluated.
@@ -2777,11 +3074,10 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                             model_evidence[len(detections)] = _detection_boundary_evidence(gap_print, *inputs)
                             detections.append(gap_print)
                             metadata["gap_inference"] = {"selected": 1}
-                del inputs
                 if detections and settings.enable_classical_segmentation_fallback and risk_reasons and not dense_small_prints:
                     fallback = detect_photos_classical(image, max_line_refinement_pixels=line_budget)
                     merged, fusion = fuse_candidate_evidence(
-                        image, detections, fallback.detections, model_evidence=model_evidence
+                        image, detections, fallback.detections, model_evidence=model_evidence, inputs=inputs,
                     )
                     metadata.update(
                         {
@@ -2795,7 +3091,7 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                     )
                     return SegmentationResult(detections=merged, metadata=metadata)
                 if detections:
-                    model_only, fusion = fuse_candidate_evidence(image, detections, [], model_evidence=model_evidence)
+                    model_only, fusion = fuse_candidate_evidence(image, detections, [], model_evidence=model_evidence, inputs=inputs)
                     metadata["fusion"] = fusion
                     return SegmentationResult(detections=model_only, metadata=metadata)
             metadata["onnx_parse_warning"] = "No supported detections were parsed from model outputs."
@@ -2806,7 +3102,7 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
         return SegmentationResult(detections=[], metadata={**metadata, "fallback_used": False})
 
     fallback = detect_photos_classical(image, max_line_refinement_pixels=line_budget)
-    selected, fusion = fuse_candidate_evidence(image, [], fallback.detections)
+    selected, fusion = fuse_candidate_evidence(image, [], fallback.detections, inputs=inputs)
     return SegmentationResult(
         detections=selected,
         metadata={

@@ -8,6 +8,7 @@ a hard veto.
 """
 from __future__ import annotations
 
+import math
 import threading
 from typing import Any, Iterable
 
@@ -30,6 +31,7 @@ def region_box_in_pixels(region: dict[str, Any], width: int, height: int) -> tup
 
 
 _MARGINS = {"face": 0.18, "head": 0.16, "person": 0.10, "text": 0.08, "object": 0.08, "subject": 0.10}
+HAAR_MAX_DIM = 960
 _cascade_cache = threading.local()
 
 
@@ -66,13 +68,25 @@ def _cascade_regions(gray: np.ndarray, filename: str, region_type: str) -> list[
         if detector.empty():
             return []
         detectors[filename] = detector
-    boxes = detector.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=6, minSize=(24, 24))
+    height, width = gray.shape[:2]
+    if max(height, width) > HAAR_MAX_DIM:
+        scale = HAAR_MAX_DIM / max(height, width)
+        size = max(1, round(width * scale)), max(1, round(height * scale))
+        gray = cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
+    gx, gy = gray.shape[1] / width, gray.shape[0] / height
+    minimum = max(16, math.floor(24 * gx)), max(16, math.floor(24 * gy))
+    boxes = detector.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=6, minSize=minimum)
     return [
         {
             "type": region_type,
             "source": f"opencv_{filename.removesuffix('.xml')}",
             "confidence": 0.75,
-            "box": {"x1": int(x), "y1": int(y), "x2": int(x + w), "y2": int(y + h)},
+            "box": {
+                "x1": max(0, min(width, math.floor(x / gx))),
+                "y1": max(0, min(height, math.floor(y / gy))),
+                "x2": max(0, min(width, math.ceil((x + w) / gx))),
+                "y2": max(0, min(height, math.ceil((y + h) / gy))),
+            },
             "margin_ratio": _MARGINS[region_type],
         }
         for x, y, w, h in boxes

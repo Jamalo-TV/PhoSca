@@ -1,12 +1,15 @@
 from collections.abc import Sequence
+from itertools import combinations
 
 import cv2
 import numpy as np
 
 from app.pipeline.geometry import normalized_vertices_to_pixels, quad_from_polygon
+from app.pipeline.print_edges import _edge_band
 
 
-SOURCE_CONTOUR_REVISION = 3
+SOURCE_CONTOUR_REVISION = 4
+DETECTION_MAX_DIM = 1600
 CONTRAST_COMPONENT_SOURCE = "contrast_component"
 
 
@@ -146,6 +149,34 @@ def _continuous_capture_surface(source: np.ndarray, start: float, end: float, de
                 and abs(np.median(depth_px[e - radius:e]) - np.median(depth_px[e:e + radius])) <= 0.20 * d)
 
 
+def _local_paper_evidence(preview: np.ndarray, quad: np.ndarray, interior: np.ndarray) -> tuple[bool, bool]:
+    """Return whether this is a photo-like peer or continuous local backing."""
+    dark, light = np.percentile(interior[:, 0], (10, 90))
+    if light - dark > 32:
+        return True, False
+    strong_steps = 0
+    continuous = []
+    for start, end in zip(quad, np.roll(quad, -1, axis=0), strict=True):
+        band = _edge_band(preview, start, end, [-14, -9, -4, 4, 7])
+        if band is None:
+            continue
+        apron = band[:, :3]
+        step = np.median(np.linalg.norm(np.median(apron, axis=1) - np.median(band[:, 3:], axis=1), axis=1))
+        strong_steps += step > 32
+        backing = np.median(apron, axis=(0, 1))
+        if (step < 4.5 and backing[0] >= 175 and np.linalg.norm(backing[1:] - 128) <= 24
+                and np.percentile(np.linalg.norm(apron - backing, axis=2), 85) <= 8):
+            continuous.append(backing)
+    if strong_steps >= 2 or light - dark > 30:
+        return strong_steps >= 2, False
+    for first, second in combinations(continuous, 2):
+        if np.linalg.norm(first - second) <= 8:
+            backing = (first + second) * .5
+            if np.mean(np.linalg.norm(interior - backing, axis=1) <= 12) >= .82:
+                return False, True
+    return False, False
+
+
 def paper_and_edge_rejection_reasons(
     image: np.ndarray,
     polygons: Sequence[Sequence[dict[str, float]]],
@@ -165,6 +196,12 @@ def paper_and_edge_rejection_reasons(
     height, width = lab.shape[:2]
     paper = _paper_reference(lab)
     kernel = np.ones((5, 5), np.uint8)
+    source_preview, source_lab = preview, lab
+    if len(polygons) >= 2 and source_image is not None and source_image is not image:
+        source_preview = cv2.resize(source_image, dimensions, interpolation=cv2.INTER_AREA)
+        source_lab = cv2.cvtColor(source_preview, cv2.COLOR_BGR2LAB).astype(np.float32)
+    photo_peers = []
+    local_labels = {}
 
     rejected = {}
     for index, polygon in enumerate(polygons):
@@ -267,7 +304,7 @@ def paper_and_edge_rejection_reasons(
         if source_image is not None and _empty_drawn_frame(source_image, points):
             rejected[index] = "empty_drawn_frame"
             continue
-        if paper is None:
+        if paper is None and len(polygons) < 2:
             continue
 
         pixels = np.rint(points * (width - 1, height - 1)).astype(np.int32)
@@ -278,11 +315,26 @@ def paper_and_edge_rejection_reasons(
         interior = lab[y : y + h, x : x + w][mask != 0]
         if len(interior) < 32:
             continue
-        close = ((interior - paper) ** 2).sum(axis=1) <= 12**2
-        if close.mean() >= 0.82:
+        if paper is not None and np.mean(((interior - paper) ** 2).sum(axis=1) <= 12**2) >= 0.82:
             dark, light = np.percentile(interior[:, 0], (10, 90))
             if light - dark <= 30:
                 rejected[index] = "paper_colored_region"
+                continue
+        if len(polygons) >= 2:
+            try:
+                quad, _ = quad_from_polygon(normalized_vertices_to_pixels(points, width, height))
+            except ValueError:
+                continue
+            if source_lab is not lab:
+                interior = source_lab[y:y + h, x:x + w][mask != 0]
+            peer, label = _local_paper_evidence(source_preview, quad, interior)
+            if peer and x > 0 and y > 0 and x + w < width and y + h < height:
+                photo_peers.append(quad)
+            elif label:
+                local_labels[index] = quad
+    for index, quad in local_labels.items():
+        if any(cv2.intersectConvexConvex(quad, peer)[0] == 0 for peer in photo_peers):
+            rejected[index] = "paper_colored_region"
     return rejected
 
 
