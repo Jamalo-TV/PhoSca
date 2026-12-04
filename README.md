@@ -114,7 +114,7 @@ map in the stored file.
 
 ## ML Models
 
-PhoSca runs local RF-DETR models for archival scans and camera captures. When the archival detector outlines a whole album leaf, a second pass can recover the individual prints. PhoSca measures paper edges on the original scan and checks the saved JPEG. On held-out customer scans, 72 of 97 prints had a saved crop with at least 90% overlap with the outer paper. All 21 outlined pages still requested operator review. [Crop accuracy and evaluation](docs/CROP_CAMERA_EVALUATION.md)
+PhoSca runs local RF-DETR models for archival scans and camera captures. When the archival detector outlines a whole album leaf, a second pass can recover the individual prints. PhoSca measures paper edges on the original scan, including faint margins outside the picture. A page approval applies to the exact JPEGs displayed and persists across reloads. On held-out customer scans, 72 of 97 prints had a saved crop with at least 90% overlap with the outer paper. All 21 outlined pages still requested operator review. [Crop accuracy and evaluation](docs/CROP_CAMERA_EVALUATION.md)
 
 - `models/bundled/yolov8-seg-album.onnx` (default detector, also supported at the existing `models/yolov8-seg-album.onnx` installation path)
 - `models/album-layout-v32.onnx` (album layout detector)

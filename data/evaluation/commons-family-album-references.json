@@ -1,0 +1,401 @@
+{
+  "role": "Independent evaluation only",
+  "target": "Visible outer physical paper including clear printed borders, in normalized source coordinates.",
+  "selection": "Eight source files were available on Commons. A standalone landscape without visible photographic stock was excluded before inference. The older-album series contains several views from one contributor. Complete labels cover all extractable photos on the exposed pages.",
+  "pages": [
+    {
+      "id": "commons-01",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Family-album.jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/6/60/Family-album.jpg",
+      "image_sha256": "13fc8d0a96d51fde79bfc987e583a004414473a66849c4ab40b88390a87ba9bf",
+      "size": [
+        1280,
+        894
+      ],
+      "credit": "Photolis (album capture), unidentified original photographers",
+      "license": "CC BY-SA 4.0 for the album capture",
+      "count": null,
+      "complete": false,
+      "visible_paper": [
+        [
+          [
+            0.434585,
+            0.083062
+          ],
+          [
+            0.65529,
+            0.083062
+          ],
+          [
+            0.653015,
+            0.491857
+          ],
+          [
+            0.428896,
+            0.486971
+          ]
+        ],
+        [
+          [
+            0.163823,
+            0.482085
+          ],
+          [
+            0.250284,
+            0.480456
+          ],
+          [
+            0.253697,
+            0.488599
+          ],
+          [
+            0.532423,
+            0.488599
+          ],
+          [
+            0.534699,
+            0.623779
+          ],
+          [
+            0.531286,
+            0.640065
+          ],
+          [
+            0.538111,
+            0.688925
+          ],
+          [
+            0.530148,
+            0.835505
+          ],
+          [
+            0.151308,
+            0.82899
+          ]
+        ]
+      ],
+      "note": "Two identifiable portraits are outlined. Overlaps, cut-out heads and a partially visible facing leaf make the total ambiguous."
+    },
+    {
+      "id": "commons-02",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Photo_album_binding_detail.JPG",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Photo_album_binding_detail.JPG",
+      "image_sha256": "fdbb954323d1b4947f0dfdfa2cfbf1d93bafd6c059e7d9359c0598f977e4aee0",
+      "size": [
+        3996,
+        2556
+      ],
+      "credit": "Sam Wilson  (taken with Panasonic Lumix DMC-FT1)",
+      "license": "CC BY-SA 3.0",
+      "count": null,
+      "complete": false,
+      "visible_paper": [
+        [
+          [
+            0.765643,
+            0.145907
+          ],
+          [
+            1.0,
+            0.147687
+          ],
+          [
+            1.0,
+            0.701068
+          ],
+          [
+            0.704209,
+            0.66548
+          ],
+          [
+            0.676906,
+            0.656584
+          ],
+          [
+            0.665529,
+            0.640569
+          ],
+          [
+            0.662116,
+            0.620996
+          ],
+          [
+            0.664391,
+            0.599644
+          ],
+          [
+            0.74744,
+            0.181495
+          ],
+          [
+            0.754266,
+            0.158363
+          ]
+        ]
+      ],
+      "note": "The right print extends beyond the frame. Its visible stock is outlined up to the image edge. Other partial prints lie behind the lifted sleeve or outside the frame."
+    },
+    {
+      "id": "commons-03",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Fotoalbum.jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Fotoalbum.jpg",
+      "image_sha256": "35b969ec0926d092110f19b1f85b4a8b25b4a06cf6488b221dc54befd75d8bb8",
+      "size": [
+        1456,
+        1456
+      ],
+      "credit": "Metoc",
+      "license": "CC BY-SA 2.5",
+      "count": 0,
+      "complete": true,
+      "visible_paper": [],
+      "note": "Closed blue photograph album with a decorative graphic on the cover."
+    },
+    {
+      "id": "commons-05",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Album_Photos-(1).jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/a/a6/Album_Photos-%281%29.jpg",
+      "image_sha256": "29e096a34f693358b6b9a7de86abd81f60fa68f3c47772be50f1d68554841059",
+      "size": [
+        2000,
+        1113
+      ],
+      "credit": "Bertrand Labévue",
+      "license": "CC BY-SA 4.0",
+      "count": 4,
+      "complete": true,
+      "visible_paper": [
+        [
+          [
+            0.150171,
+            0.143149
+          ],
+          [
+            0.477816,
+            0.102249
+          ],
+          [
+            0.472127,
+            0.449898
+          ],
+          [
+            0.119454,
+            0.480573
+          ]
+        ],
+        [
+          [
+            0.536974,
+            0.110429
+          ],
+          [
+            0.879408,
+            0.120654
+          ],
+          [
+            0.898749,
+            0.468303
+          ],
+          [
+            0.52901,
+            0.451943
+          ]
+        ],
+        [
+          [
+            0.116041,
+            0.496933
+          ],
+          [
+            0.47099,
+            0.468303
+          ],
+          [
+            0.464164,
+            0.865031
+          ],
+          [
+            0.080774,
+            0.889571
+          ]
+        ],
+        [
+          [
+            0.532423,
+            0.476483
+          ],
+          [
+            0.903299,
+            0.482618
+          ],
+          [
+            0.930603,
+            0.883436
+          ],
+          [
+            0.526735,
+            0.875256
+          ]
+        ]
+      ],
+      "note": "Four separate white-bordered prints in the open album. The cyan hardcover and dark inserts belong to the album."
+    },
+    {
+      "id": "commons-06",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Album_Photos-(2).jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/1/1d/Album_Photos-%282%29.jpg",
+      "image_sha256": "ba29342aafcfbcee94c4a7a3dd8e291b12554f8855fa9a03589c095ba58b7a03",
+      "size": [
+        2000,
+        786
+      ],
+      "credit": "Album capture uploaded by Bertrand Labévue, original photographer unidentified",
+      "license": "CC BY-SA 4.0",
+      "count": 2,
+      "complete": false,
+      "visible_paper": [],
+      "note": "Two prints on facing pages. The aged paper and page mounts cannot be reliably separated at each edge, so only the total is scored."
+    },
+    {
+      "id": "commons-08",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Album_Photos-(4).jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/c/c9/Album_Photos-%284%29.jpg",
+      "image_sha256": "f57e8951db82036dc14d1b56c6dcda3d324efe8b940b865e7042f5a8ef16145e",
+      "size": [
+        2000,
+        744
+      ],
+      "credit": "Bertrand Labévue",
+      "license": "CC BY-SA 4.0",
+      "count": 6,
+      "complete": true,
+      "visible_paper": [
+        [
+          [
+            0.209329,
+            0.144172
+          ],
+          [
+            0.368601,
+            0.131902
+          ],
+          [
+            0.362912,
+            0.380368
+          ],
+          [
+            0.193402,
+            0.392638
+          ]
+        ],
+        [
+          [
+            0.103527,
+            0.407975
+          ],
+          [
+            0.269625,
+            0.398773
+          ],
+          [
+            0.261661,
+            0.662577
+          ],
+          [
+            0.084187,
+            0.665644
+          ]
+        ],
+        [
+          [
+            0.274175,
+            0.533742
+          ],
+          [
+            0.450512,
+            0.530675
+          ],
+          [
+            0.448237,
+            0.809816
+          ],
+          [
+            0.259386,
+            0.812883
+          ]
+        ],
+        [
+          [
+            0.542662,
+            0.122699
+          ],
+          [
+            0.65529,
+            0.119632
+          ],
+          [
+            0.662116,
+            0.521472
+          ],
+          [
+            0.541524,
+            0.52454
+          ]
+        ],
+        [
+          [
+            0.664391,
+            0.230061
+          ],
+          [
+            0.772469,
+            0.230061
+          ],
+          [
+            0.789534,
+            0.665644
+          ],
+          [
+            0.667804,
+            0.665644
+          ]
+        ],
+        [
+          [
+            0.791809,
+            0.346626
+          ],
+          [
+            0.903299,
+            0.337423
+          ],
+          [
+            0.935154,
+            0.791411
+          ],
+          [
+            0.810011,
+            0.791411
+          ]
+        ]
+      ],
+      "note": "Six scalloped or bordered photographs lie on the two exposed black leaves. Slivers underneath the leaves have no independently extractable print."
+    },
+    {
+      "id": "commons-09",
+      "catalog": "https://commons.wikimedia.org/wiki/File:Album_Photos-(5).jpg",
+      "image": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Album_Photos-%285%29.jpg",
+      "image_sha256": "aebccddbd051b0f1b8f0ccde66efb9ba5be65ffa5d7cd516feeb4dca9e50596d",
+      "size": [
+        2000,
+        1236
+      ],
+      "credit": "Bertrand Labévue",
+      "license": "CC BY-SA 4.0",
+      "count": null,
+      "complete": false,
+      "visible_paper": [],
+      "note": "Closed souvenir album with a scenic inset. The picture alone cannot establish whether the inset is a separate photographic print. This page is descriptive only."
+    }
+  ]
+}

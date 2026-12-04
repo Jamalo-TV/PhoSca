@@ -14,7 +14,7 @@ On the supplied album pages, PhoSca finds the exact print count on **68 of 84 pa
 
 A correct crop overlaps the manually traced outer paper by at least 90% intersection over union. Each label can match only one detection. For v33 and the new ensemble, the evaluator decoded the served JPEG, checked its dimensions and compared its pixels with the original page after applying the recorded perspective transform. The 15-page and eight-page groups overlap. Of 101 source files, 99 were distinct and 84 had unambiguous counts. All 101 original hashes matched before and after evaluation. These scans and their labels were used exclusively for testing. [Previous evaluation and baseline methodology](CROP_V33_EVALUATION.md)
 
-Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 66 of the 72 correct crops. It requested review on 12 pages where every crop passed 90%, including nine where every crop passed 95%.
+Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Of the 93 JPEGs, 72 correctly matched distinct physical prints (77.4%) and 21 failed the match (22.6%). Of the 97 reference prints, 25 lacked a correct JPEG. At 50% overlap, 91 of the 97 prints matched a JPEG. Tightening the requirement to 90% cost 19 matches. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 66 of the 72 correct crops. It requested review on 12 pages where every crop passed 90%, including nine where every crop passed 95%.
 
 ## What changed
 
@@ -23,6 +23,10 @@ PhoSca uses the archival detector for monochrome or uniformly tinted captures. O
 The archival detector sometimes outlines a whole album leaf on a monochrome-looking camera capture. When material beside at least two of its edges differs in color from the interior at similar brightness, PhoSca straightens the region and runs its existing camera detector again. It maps separated prints back to the original scan. A measured paper rim on opposing sides protects a single photograph that depicts an album. A neighboring crop that closely agrees with a recovered print keeps its original outline.
 
 An ordinary full-print JPEG can clear an aspect-ratio warning when the registered transformer agrees with the saved outline, the source shows all four paper edges and corners, and the protected-content, nearby-print and JPEG checks pass. A customer who explicitly approves a page can keep that approval when a review rule changes. The stored approval binds the source page, the included photos, their outlines, the selected variants and the JPEG bytes. Edits and rescans invalidate it.
+
+The review screen now identifies which JPEG bytes the operator saw. If a scan replaces a JPEG while that screen is open, confirmation asks the operator to reload. A successful confirmation clears the corresponding photo warnings as well as the page warning. The image URL changes when the bytes change, even if the file keeps its original name.
+
+PhoSca also records the source, outline and output JPEG for individually detected transformer proposals. Replaying the review decision on 1,407 saved exports across 469 public evaluation pages cleared 13 additional crops and seven complete pages. All 13 exceeded 97.6% paper overlap and passed the source-pixel check. All seven pages had the correct count and every crop exceeded 95% overlap. The replay includes repeated variants of the same sources. The customer test had no additional automatic clearances.
 
 The desktop order list now counts the pages that actually need a decision. Its former count added page and photo flags recorded during scanning, which could leave an approved, exportable order marked “Prüfung erforderlich”. Across 197 public evaluation pages, the old order list would have flagged 26 pages that were already ready. The order list now follows the same decision as the page editor and export.
 
@@ -84,8 +88,36 @@ Both applications counted all 54 prints correctly across ten mounted-photo fixtu
 | Inner image at 90% overlap | 7 | 40 |
 | Inner image at 95% overlap | 5 | 34 |
 
+On the two 47-page robustness splits we replayed the pinned public generator and recovered its paper geometry, including overlaps, clipped slivers and the camera transform. The reconstructed inner rectangles reproduced the published labels before we compared any predictions. The holdout yielded 176 of 179 saved full-print JPEGs at 90% overlap and 166 at 95%. The separate development split yielded 153 of 155 at 90%, 145 at 95% and 47 correct counts. All 15 pages marked ready across both splits had the correct count and all crops passed 90%. [Pinned fixture generator](https://github.com/Madnex/ScanSplitter/blob/6ccd3c8ea2fec66e9ddfcf1552a30787928f994f/benchmarks/_build_robustness.py)
+
+## Candid family albums and faint paper
+
+Seven independently sourced Wikimedia Commons views included collaged portraits, lifted plastic, scalloped prints, aged mounts and closed albums. We recorded visible paper and unambiguous counts before inference. PhoSca saved 10 of 13 traceable prints at 90% overlap and six at 95%. It counted two of four countable views correctly. It missed both prints in an aged spread and extracted a false photo from a closed blue cover. All seven views went to review. A scenic inset on a second closed cover could not be identified reliably from the source and has no count label. [Source images, credits and frozen outlines](../data/evaluation/commons-family-album-references.json)
+
+We rendered two additional 48-page sets with known physical paper, illumination gradients, shadows and paper close in tone to its backing. The first used ScanSplitter image textures. The independent set used different museum imagery and varied the four margins, paper tone and shadow independently.
+
+| Faint-paper result | Prior crop | Current crop |
+| --- | ---: | ---: |
+| Matching JPEGs on the first set, 90% / 95% overlap | 54 / 45 of 64 | 57 / 48 of 64 |
+| Matching JPEGs on the independent set, 90% / 95% overlap | 67 / 63 of 75 | 68 / 63 of 75 |
+| Correct counts on the two sets, each 48 pages | 47 / 48 | 47 / 48 |
+| Incorrect ready pages on the first set | 2 of 11 | 0 of 9 |
+| Incorrect ready pages on the independent set | 1 of 14 | 1 of 14 |
+
+When only three paper rims are visible, PhoSca checks whether both adjoining paper edges continue past the proposed fourth side. In 156 deliberately clipped test crops this caught 10, with zero alerts on 39 corresponding intact controls. When the image lies inside a wider, pale rim, PhoSca looks for a second edge on at least three sides. The change in tone must have a consistent direction and must end at two corners. The expanded crop retains a review request. On six deliberately inset museum-image controls, the recovered outlines improved from 75–80% overlap to 92–100%, rounded to whole percentages. On 39 borderless prints rendered on separate pale mounting cards with a cast shadow, the test expanded none. One of 14 ready pages in the independent set still contained an incorrect crop.
+
+We tested Grounding DINO Tiny as a local second detector with the fixed prompt “photograph. album cover. open book.” At a phrase score of 0.25, its photograph boxes matched five of the 13 Commons references at 50% rectangular overlap. PhoSca’s boxes matched all 13 at that threshold. Grounding DINO counted the two prints in the aged spread, but also called three objects photographs on the closed blue cover. On National Archives worktable scenes it reported a photograph on every one of eight empty views. These results give it no role in automatic approval. [Official pretrained detector](https://huggingface.co/IDEA-Research/grounding-dino-tiny)
+
+We also tested two independent foreground segmentations initialized on opposite sides of the proposed outline. Both could follow the inner photographic image and miss a physical rim. Changing lighting digitally and repeating the two learned detector views also produced strong agreement on incorrect borders. Neither agreement test met the precision needed to waive operator review. [GrabCut paper](https://www.microsoft.com/en-us/research/publication/grabcut-interactive-foreground-extraction-using-iterated-graph-cuts/)
+
+A separate four-corner model trained on 22,644 perturbed crops from 784 public training pages. Checkpoint selection used 1,037 crops from 48 other public pages, with disjoint image hashes. Replacing every returned outline with this model raised the staged camera geometry score from 179 to 192 of 197 at 90% overlap. On plastic pockets it fell from 132 to 100 of 141. Even when three differently positioned views agreed and the source showed strong edges, the model accepted ten incorrect catalog-card detections in an additional 42-page challenge. Those cards included photographic thumbnails printed directly on the cards. The corner model remains experimental.
+
+The shipped caption check recognizes isolated dates and short handwriting on plain stock, including when the detectors agree on the card's shape. In a replay of 1,659 public outputs, it moved five non-photo outputs back into review and kept every correct crop's previous decision. All five were on public pocket pages. A fresh run marked two pocket pages ready and both were correct. Four incorrect individual outputs still lacked a warning on pages that did require review.
+
+A separate set of 42 catalog-card layouts shows the remaining semantic difficulty. All 61 separate prints were found at 90% overlap, but the app produced 96 extra crops. It counted only six pages correctly. Two of the three pages marked ready included an extra crop. These illustrations and labels can have credible photographic content inside a sharply bounded rectangle.
+
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
 
-Cropping code at commit `2877d9f` passed all 419 backend tests and all 14 frontend tests in a clean checkout. The Windows desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
+Cropping and review code at commit `8c6c573` passed all 425 backend tests and all 14 frontend tests in a clean checkout. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
