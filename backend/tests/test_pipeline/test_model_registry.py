@@ -101,6 +101,16 @@ def test_two_registered_detectors_bind_the_selected_source_mode():
     assert not accepts(3, mono, source_mode="color")
     assert not accepts(3, mono)
     assert not accepts(2, color)
+    receipt = {"views": 1, "replaced": True, **color}
+    assert not accepts(4, mono, source_mode="monochrome", page_view_inference=receipt)
+    profile["transformer_inference"]["revision"] = 4
+    assert accepts(4, mono, source_mode="monochrome", page_view_inference=receipt)
+    assert accepts(4, mono, source_mode="monochrome", page_view_inference={"views": 0, "replaced": False})
+    assert not accepts(4, mono, source_mode="monochrome", page_view_inference=receipt | mono)
+    assert not accepts(4, mono, source_mode="monochrome", page_view_inference=receipt | {"views": 0})
+    assert not accepts(4, mono, source_mode="monochrome", page_view_inference=receipt | {"error": "failed"})
+    assert not accepts(3, mono, source_mode="monochrome", page_view_inference=receipt)
+    assert not accepts(2, mono, page_view_inference=receipt)
 
 
 def test_monochrome_paper_tint_and_color_photos_select_separate_detectors():

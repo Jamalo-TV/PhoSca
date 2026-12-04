@@ -3254,6 +3254,24 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         started = perf_counter()
         predictions, artifact = _registered_print_masks(image, settings, route["name"])
         route.update(artifact)
+        if route.get("page_view_detector"):
+            from app.pipeline.rf_detr import recover_nested_prints
+
+            recovery = {"views": 0, "replaced": False}
+            route["page_view_inference"] = recovery
+
+            def detect_page_view(view):
+                recovery["views"] += 1
+                found, weights = _registered_print_masks(view, settings, route["page_view_detector"])
+                recovery.update(weights)
+                return found
+
+            try:
+                revised = recover_nested_prints(image, predictions, detect_page_view)
+                recovery["replaced"] = revised is not predictions
+                predictions = revised
+            except Exception as exc:  # A failed optional view must preserve the full-page detections.
+                recovery["error"] = str(exc) or type(exc).__name__
         peers = []
         if route.get("outline_detector"):
             try:
@@ -3570,6 +3588,8 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                     if color:
                         transformer["outline_detector"] = transformer["name"]
                         transformer["name"] = base_artifact["color_transformer_detector"]
+                    else:
+                        transformer.update(revision=4, page_view_detector=base_artifact["color_transformer_detector"])
                 metadata["transformer_inference"] = transformer
             session, target_width, target_height, infer = _onnx_detector(model_path, base_artifact, settings)
             detections, transform, outputs = infer(image)

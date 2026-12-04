@@ -1,5 +1,7 @@
 """Decode the registered single-class RF-DETR Seg Small album model."""
 
+from collections.abc import Callable
+
 import cv2
 import numpy as np
 
@@ -74,3 +76,81 @@ def infer_print_masks(session, image_bgr: np.ndarray, confidence_threshold: floa
                 if len(polygon) >= 3:
                     detections.append((score, polygon))
     return detections
+
+
+PrintProposal = tuple[float, np.ndarray, np.ndarray]
+
+
+def _overlap(first: np.ndarray, second: np.ndarray, *, containment: bool = False) -> float:
+    intersection = max(0., cv2.intersectConvexConvex(first, second)[0])
+    a, b = cv2.contourArea(first), cv2.contourArea(second)
+    return intersection / max(1., min(a, b) if containment else a + b - intersection)
+
+
+def _replace_enclosing_prints(
+    proposals: list[PrintProposal], parent_index: int, children: list[PrintProposal],
+) -> list[PrintProposal] | None:
+    retained = []
+    resolved = children.copy()
+    for i, proposal in enumerate(proposals):
+        if i == parent_index:
+            continue
+        existing = proposal[2]
+        similarities = [_overlap(existing, q) for _, _, q in children]
+        closest = int(np.argmax(similarities))
+        if similarities[closest] >= .72:
+            if similarities[closest] >= .95:
+                if resolved[closest] is not children[closest]:
+                    return None
+                resolved[closest] = proposal
+            continue
+        contained = sum(cv2.contourArea(existing) > 1.65 * cv2.contourArea(q)
+                        and _overlap(existing, q, containment=True) > .89 for _, _, q in children)
+        if contained >= 2:
+            continue
+        if any(_overlap(existing, q, containment=True) > .15 for _, _, q in children):
+            return None
+        retained.append(proposal)
+    return retained + resolved
+
+
+def recover_nested_prints(
+    image: np.ndarray, proposals: list[PrintProposal], detect: Callable[[np.ndarray], list[PrintProposal]],
+) -> list[PrintProposal]:
+    """Reinspect a possible album leaf and map each physical print back to the original scan."""
+    if not 1 <= len(proposals) <= 4:
+        return proposals
+    height, width = image.shape[:2]
+    for parent_index in sorted(range(len(proposals)), key=lambda i: -cv2.contourArea(proposals[i][2])):
+        parent = proposals[parent_index][2]
+        area = cv2.contourArea(parent)
+        if not .12 <= area / (height * width) <= .93:
+            continue
+        if any(i != parent_index and _overlap(parent, item[2]) >= .72 for i, item in enumerate(proposals)):
+            continue
+        sides = np.linalg.norm(parent - np.roll(parent, -1, axis=0), axis=1)
+        dimensions = np.array([(sides[0] + sides[2]) / 2, (sides[1] + sides[3]) / 2])
+        w, h = np.maximum(48, np.rint(dimensions * min(1., 1200 / max(dimensions)))).astype(int)
+        pad = max(3, round(min(w, h) * .06))
+        dest = np.float32([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]]) + pad
+        to_view = cv2.getPerspectiveTransform(parent, dest)
+        view = cv2.warpPerspective(image, to_view, (w + 2 * pad, h + 2 * pad), borderMode=cv2.BORDER_REPLICATE)
+        to_page = np.linalg.inv(to_view)
+        children = []
+        for score, contour, corners in detect(view):
+            if score < .90:
+                continue
+            quad = cv2.perspectiveTransform(corners[None], to_page)[0]
+            if (not cv2.isContourConvex(quad) or np.any(quad < 0) or np.any(quad > [width - 1, height - 1])
+                    or cv2.contourArea(quad) * 1.65 >= area or _overlap(parent, quad, containment=True) < .89):
+                continue
+            if any(_overlap(quad, other, containment=True) > .15 for _, _, other in children):
+                children.clear()
+                break
+            visible = cv2.perspectiveTransform(np.float32(contour)[None], to_page)[0]
+            children.append((score, visible, quad))
+        if len(children) >= 2:
+            revised = _replace_enclosing_prints(proposals, parent_index, children)
+            if revised is not None:
+                return revised
+    return proposals

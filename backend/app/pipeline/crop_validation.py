@@ -55,7 +55,7 @@ def crop_validation_profile(settings: Settings) -> dict:
             color_name = layout_refiner_name(entry, "color_transformer_detector")
             if color_name and color_name != settings.yolo_model_path.name:
                 color_path = settings.model_manifest_path.parent / color_name
-                transformer.update(revision=3, color={
+                transformer.update(revision=4, color={
                     "model_sha256": _optional_hash(color_path),
                     "external_data_sha256": _optional_hash(color_path.with_suffix(".weights")),
                 })
@@ -140,6 +140,8 @@ def segmentation_inference_error(segmentation: dict) -> str | None:
             return f"{stage}: {result['error']}"
         if stage == "transformer_inference" and "error" in (result.get("outline_inference") or {}):
             return f"transformer outline inference: {result['outline_inference']['error']}"
+        if stage == "transformer_inference" and "error" in (result.get("page_view_inference") or {}):
+            return f"transformer page-view inference: {result['page_view_inference']['error']}"
     return None
 
 
@@ -172,10 +174,24 @@ def transformer_run_matches(profile: dict, segmentation: dict, base_hash: str | 
         return route is None
     if not isinstance(route, dict) or route.get("error") or not is_sha256(base_hash) or route.get("base_sha256") != base_hash:
         return False
-    if expected.get("color") is not None and route.get("revision") == 3:
+    if route.get("revision") != 4 and "page_view_inference" in route:
+        return False
+    if expected.get("color") is not None and route.get("revision") in (3, 4):
         mode = route.get("source_mode")
         if mode not in ("color", "monochrome"):
             return False
+        if route["revision"] == 4:
+            recovery = route.get("page_view_inference")
+            if (expected.get("revision") != 4 or mode != "monochrome" or not isinstance(recovery, dict)
+                    or recovery.get("error") or type(recovery.get("views")) is not int
+                    or not 0 <= recovery["views"] <= 4 or type(recovery.get("replaced")) is not bool):
+                return False
+            if recovery["views"]:
+                if not all(is_sha256(expected["color"][key]) and recovery.get(key) == expected["color"][key]
+                           for key in ("model_sha256", "external_data_sha256")):
+                    return False
+            elif recovery["replaced"]:
+                return False
         if mode == "color":
             outline = route.get("outline_inference")
             if (not isinstance(outline, dict) or outline.get("error")

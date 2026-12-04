@@ -9,6 +9,37 @@ from app.pipeline import rf_detr
 from app.pipeline import segmentation as seg
 
 
+def test_page_within_scan_is_split_only_for_disjoint_prints_and_preserves_visible_masks():
+    page = np.zeros((201, 401, 3), np.uint8)
+    parent = np.float32([[30, 32], [255, 20], [245, 167], [40, 180]])
+    outside = np.float32([[290, 90], [370, 90], [370, 150], [290, 150]])
+    seeds = [(.95, parent, parent), (.94, outside, outside)]
+    page[..., :2] = np.indices(page.shape[:2])[::-1].transpose(1, 2, 0) % 251
+    expected_corners = []
+
+    def children(view):
+        h, w = view.shape[:2]
+        first = np.float32([[.15, .2], [.45, .2], [.45, .75], [.15, .75]]) * [w, h]
+        second = first + [.40 * w, 0]
+        found = []
+        for q in (first.astype(np.float32), second.astype(np.float32)):
+            expected_corners.append(view[np.rint(q[:, 1]).astype(int), np.rint(q[:, 0]).astype(int), :2])
+            contour = np.array([q[0] * .9 + q[1] * .1, *q[1:], q[0] * .9 + q[3] * .1], np.float32)
+            found.append((.95, contour, q))
+        return found
+
+    recovered = rf_detr.recover_nested_prints(page, seeds, children)
+    assert len(recovered) == 3 and recovered[0] is seeds[1]
+    for (_, contour, corners), expected in zip(recovered[1:], expected_corners, strict=True):
+        assert contour.shape == (5, 2)
+        np.testing.assert_allclose(corners, expected, atol=2)
+    existing = (.99, recovered[1][1], recovered[1][2])
+    with_sibling = rf_detr.recover_nested_prints(page, [*seeds, existing], children)
+    assert len(with_sibling) == 3 and any(item is existing for item in with_sibling)
+    assert rf_detr.recover_nested_prints(page, seeds, lambda v: children(v)[:1]) is seeds
+    assert rf_detr.recover_nested_prints(page, seeds, lambda v: children(v)[:1] * 2) is seeds
+
+
 def test_collapsed_mask_at_page_edge_does_not_abort_other_detections():
     settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
 
@@ -63,6 +94,10 @@ def test_verified_transformer_adds_print_and_preserves_failure_fallback(tmp_path
     assert (route["model_sha256"], route["external_data_sha256"]) == (graph_hash, weights_hash)
     assert sessions[0][-1] == (graph_hash, weights_hash)
     assert route["retained_base_outlines"] == 1 and route["selected"] == 2
+    missing_companion = seg.SegmentationResult([d], {"transformer_inference": {
+        **result.metadata["transformer_inference"], "page_view_detector": "missing.onnx"}})
+    preserved = seg._route_transformer_prints(page, missing_companion, settings)
+    assert len(preserved.detections) == 2 and "error" in preserved.metadata["transformer_inference"]["page_view_inference"]
     assert [item.mask["source"] for item in routed.detections] == ["yolo_seg_mask", "rf_detr_mask"]
     assert routed.detections[1].mask["detector_source"] == "rf_detr_onnx"
     assert routed.detections[0].mask["transformer_peer_polygon"] == d.mask["polygon"]
