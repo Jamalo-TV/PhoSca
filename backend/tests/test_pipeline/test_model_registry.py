@@ -78,3 +78,37 @@ def test_transformer_calibration_binds_both_artifacts_and_base(tmp_path):
     assert not transformer_run_matches(crop_validation_profile(settings), {"transformer_inference": receipt}, sha256(base))
     with pytest.raises(ModelArtifactError, match="external weights"):
         verify_model_artifact(graph, manifest)
+
+
+def test_two_registered_detectors_bind_the_selected_source_mode():
+    from app.pipeline.crop_validation import transformer_run_matches
+
+    base = "a" * 64
+    mono = {"model_sha256": "1" * 64, "external_data_sha256": "2" * 64}
+    color = {"model_sha256": "3" * 64, "external_data_sha256": "4" * 64}
+    profile = {"transformer_inference": {"revision": 3, **mono, "color": color}}
+
+    def accepts(revision, pair, **extra):
+        route = {"revision": revision, "base_sha256": base, **pair, **extra}
+        return transformer_run_matches(profile, {"transformer_inference": route}, base)
+
+    assert accepts(3, color, source_mode="color", outline_inference=mono)
+    assert not accepts(3, color, source_mode="color")
+    assert not accepts(3, color, source_mode="color", outline_inference=color)
+    assert accepts(3, mono, source_mode="monochrome")
+    assert accepts(2, mono)
+    assert not accepts(3, color, source_mode="monochrome")
+    assert not accepts(3, mono, source_mode="color")
+    assert not accepts(3, mono)
+    assert not accepts(2, color)
+
+
+def test_monochrome_paper_tint_and_color_photos_select_separate_detectors():
+    import numpy as np
+    from app.pipeline.rf_detr import has_scene_color
+
+    gray = np.tile(np.arange(256, dtype=np.uint8), (128, 1))
+    scan = np.stack((gray // 2, gray // 2 + 8, gray // 2 + 16), axis=2)
+    assert not has_scene_color(scan)
+    scan[32:96, 40:160] = [170, 80, 35]
+    assert has_scene_color(scan)

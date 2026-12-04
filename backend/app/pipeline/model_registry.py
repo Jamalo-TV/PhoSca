@@ -58,7 +58,7 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
     if not record.get("license"):
         raise ModelArtifactError(f"model artifact lacks license metadata: {identifier}")
     verified = {"id": identifier, "sha256": actual_hash, "license": record["license"], "input": record.get("input")}
-    for field in ("layout_refiner", "transformer_detector"):
+    for field in ("layout_refiner", "transformer_detector", "color_transformer_detector"):
         companion = layout_refiner_name(record, field)
         if companion and companion != identifier:
             verified[field] = companion

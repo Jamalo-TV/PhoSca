@@ -9,6 +9,29 @@ from app.pipeline import rf_detr
 from app.pipeline import segmentation as seg
 
 
+def test_collapsed_mask_at_page_edge_does_not_abort_other_detections():
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+
+    def detect(points):
+        return seg._make_detection(box={}, points=np.float32(points), confidence=.9, image_width=800,
+                                   image_height=900, settings=settings, source="yolo_seg_mask", detector_source="yolo_onnx")
+
+    assert detect([[13, 0], [0, 0], [0, 893], [2, 59]]) is None
+    assert detect([[10, 12], [220, 12], [220, 152], [10, 152]]).geometry_valid
+
+
+def test_corroborating_model_changes_only_an_isolated_measurably_better_outline():
+    page = np.full((300, 420, 3), 40, np.uint8)
+    page[60:201, 62:233] = 205
+    paper = np.float32([[62, 60], [232, 60], [232, 200], [62, 200]])
+    offset = paper + np.float32([8, 6])
+    result = seg._corroborated_transformer_quads(page, [offset], [paper])
+    np.testing.assert_array_equal(result[0], paper)
+    ambiguous = seg._corroborated_transformer_quads(page, [offset], [paper, paper + 2])
+    np.testing.assert_array_equal(ambiguous[0], offset)
+    assert seg._corroborated_transformer_quads(page, [], [paper]) == []
+
+
 def test_verified_transformer_adds_print_and_preserves_failure_fallback(tmp_path, monkeypatch):
     path = tmp_path / "prints.onnx"
     path.write_bytes(b"transformer")

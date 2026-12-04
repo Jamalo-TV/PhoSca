@@ -42,6 +42,7 @@ models/**/*.onnx
 !models/bundled/yolov8-seg-album.onnx
 !models/album-layout-v32.onnx
 !models/album-prints-v33.onnx
+!models/album-prints-camera.onnx
 models/crop-validation.json
 models/paddleocr/**
 !models/paddleocr/.gitkeep

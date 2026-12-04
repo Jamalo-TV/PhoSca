@@ -2016,7 +2016,11 @@ def _make_detection(
     x, y, w, h = cv2.boundingRect(points.astype(np.int32))
     if w <= 0 or h <= 0:
         return None
-    contour_width, contour_height = _quadrilateral_geometry_dimensions(points, w, h)
+    try:
+        contour_width, contour_height = _quadrilateral_geometry_dimensions(points, w, h)
+    except ValueError:
+        # Clipping a mask at the page edge can collapse its four vertices into a triangle.
+        return None
     quality = evaluate_segmentation_geometry(
         contour_width,
         contour_height,
@@ -3193,39 +3197,74 @@ def _transformer_native_quads(image: np.ndarray, seeds: list[np.ndarray], *, str
     return result
 
 
+def _registered_print_masks(image: np.ndarray, settings: Settings, name: str) -> tuple[list, dict]:
+    from app.pipeline.model_registry import verify_model_artifact
+    from app.pipeline.rf_detr import infer_print_masks
+
+    path = settings.model_manifest_path.parent / name
+    artifact = verify_model_artifact(path, settings.model_manifest_path, model_id=path.name)
+    weights = artifact.get("external_data_sha256")
+    if not weights:
+        raise ValueError("Transformer manifest is missing its external weights digest")
+    session = _cached_onnx_session(str(path.resolve()), path.stat().st_mtime_ns, (artifact["sha256"], weights))
+    predictions = infer_print_masks(session, image, max(.50, settings.yolo_proposal_threshold))
+    usable = []
+    for score, contour in predictions:
+        try:
+            quad, _ = quad_from_polygon(contour)
+        except ValueError:
+            continue
+        usable.append((score, contour, _clamp_points(quad, image.shape[1], image.shape[0])))
+    if predictions and not usable:
+        raise ValueError("Transformer produced no usable print contours")
+    return usable, {"model_sha256": artifact["sha256"], "external_data_sha256": weights}
+
+
+def _corroborated_transformer_quads(image: np.ndarray, seeds: list[np.ndarray], peers: list[np.ndarray]) -> list[np.ndarray]:
+    """Keep the primary count and change a unique outline only when the paper edges support it."""
+    if not seeds or not peers:
+        return seeds
+    scale = np.float32([max(1, image.shape[1] - 1), max(1, image.shape[0] - 1)])
+    overlaps = np.array([[_proposal_overlap(seed / scale, peer / scale).iou for peer in peers] for seed in seeds])
+    selected = seeds.copy()
+    for i, seed in enumerate(seeds):
+        matches = np.flatnonzero(overlaps[i] > .25)
+        if len(matches) != 1:
+            continue
+        j = int(matches[0])
+        if overlaps[i, j] < .70 or np.count_nonzero(overlaps[:, j] > .25) != 1:
+            continue
+        peer = min((np.roll(peers[j], k, axis=0) for k in range(4)), key=lambda q: np.linalg.norm(q - seed))
+        choices = [seed, peer, (seed + peer) / 2]
+        edges = np.array([_source_side_support(image, q, 10., compare_exterior=True) for q in choices])
+        strength = edges.mean(axis=1) + edges.min(axis=1)
+        best = int(np.argmax(strength))
+        if strength[best] > strength[0] + .12:
+            selected[i] = choices[best]
+    return selected
+
+
 def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, settings: Settings) -> SegmentationResult:
     route = result.metadata.get("transformer_inference")
     if not route:
         return result
-    from app.pipeline.model_registry import verify_model_artifact
-    from app.pipeline.rf_detr import infer_print_masks
-
     route = dict(route)
     metadata = result.metadata | {"transformer_inference": route}
     try:
-        path = settings.model_manifest_path.parent / route["name"]
-        artifact = verify_model_artifact(path, settings.model_manifest_path, model_id=path.name)
-        weights = artifact.get("external_data_sha256")
-        if not weights:
-            raise ValueError("Transformer manifest is missing its external weights digest")
-        route.update(model_sha256=artifact["sha256"], external_data_sha256=weights)
         started = perf_counter()
-        session = _cached_onnx_session(str(path.resolve()), path.stat().st_mtime_ns, (artifact["sha256"], weights))
-        predictions = infer_print_masks(session, image, max(.50, settings.yolo_proposal_threshold))
+        predictions, artifact = _registered_print_masks(image, settings, route["name"])
+        route.update(artifact)
+        peers = []
+        if route.get("outline_detector"):
+            try:
+                outlines, route["outline_inference"] = _registered_print_masks(image, settings, route["outline_detector"])
+                peers = [quad for _, _, quad in outlines]
+            except Exception as exc:
+                route["outline_inference"] = {"error": str(exc) or type(exc).__name__}
         height, width = image.shape[:2]
         route["inference_time_ms"] = round((perf_counter() - started) * 1000, 2)
         metadata["model_time_ms"] = round((metadata.get("model_time_ms") or 0) + route["inference_time_ms"], 2)
-        seeds, scores, contours = [], [], []
-        for score, contour in predictions:
-            if len(contour) < 4:
-                continue
-            seed, _ = quad_from_polygon(contour)
-            seeds.append(_clamp_points(seed, width, height))
-            scores.append(score)
-            contours.append(contour)
-        if predictions and not seeds:
-            raise ValueError("Transformer produced no usable print contours")
-        if not seeds:
+        if not predictions:
             # The learned detector can miss small prints. A separately traced physical outline must confirm a fallback.
             physical = (_find_separated_contrast_prints(image, settings, closed_rims_only=True)
                         if result.detections else [])
@@ -3235,7 +3274,8 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
             route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
             metadata["model"] = "album_transformer_ensemble_onnx"
             return SegmentationResult(fallback, metadata)
-        fitted = _transformer_native_quads(image, seeds, strict=True)
+        scores, contours, seeds = zip(*predictions)
+        fitted = _transformer_native_quads(image, _corroborated_transformer_quads(image, list(seeds), peers), strict=True)
         old, base_seeds = [], []
         for d in result.detections:
             try:
@@ -3520,8 +3560,17 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
             base_artifact = metadata.get("model_artifact", {})
             if (settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback
                     and base_artifact.get("transformer_detector")):
-                metadata["transformer_inference"] = {"revision": 2, "name": base_artifact["transformer_detector"],
-                                                     "base_sha256": base_artifact["sha256"]}
+                transformer = {"revision": 2, "name": base_artifact["transformer_detector"],
+                               "base_sha256": base_artifact["sha256"]}
+                if base_artifact.get("color_transformer_detector"):
+                    from app.pipeline.rf_detr import has_scene_color
+
+                    color = has_scene_color(source if source is not None else image)
+                    transformer.update(revision=3, source_mode="color" if color else "monochrome")
+                    if color:
+                        transformer["outline_detector"] = transformer["name"]
+                        transformer["name"] = base_artifact["color_transformer_detector"]
+                metadata["transformer_inference"] = transformer
             session, target_width, target_height, infer = _onnx_detector(model_path, base_artifact, settings)
             detections, transform, outputs = infer(image)
             inputs = _boundary_inputs(image) if detections else None

@@ -4,6 +4,19 @@ import cv2
 import numpy as np
 
 
+def has_scene_color(image_bgr: np.ndarray) -> bool:
+    """Detect local colors beyond a monochrome print or a uniform paper tint."""
+    sample = cv2.resize(image_bgr, (96, 96), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(sample, cv2.COLOR_BGR2LAB).astype(np.int16)
+    luminance_band = lab[:, :, 0] // 32
+    colorful = 0
+    for band in np.unique(luminance_band):
+        colors = lab[:, :, 1:][luminance_band == band]
+        deviation = np.abs(colors - np.median(colors, axis=0))
+        colorful += np.count_nonzero(deviation.max(axis=1) >= 10)
+    return colorful >= .03 * luminance_band.size
+
+
 def _model_pixels(image: np.ndarray, size: int) -> np.ndarray:
     h, w = image.shape[:2]
     if h * w <= 8_000_000:

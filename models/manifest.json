@@ -11,7 +11,8 @@
       "training_run": "development_visual_screen_warm_finetune",
       "training_data": "Legacy labels and visually screened approximate development drafts only",
       "layout_refiner": "album-layout-v32.onnx",
-      "transformer_detector": "album-prints-v33.onnx"
+      "transformer_detector": "album-prints-v33.onnx",
+      "color_transformer_detector": "album-prints-camera.onnx"
     },
     "album-layout-v32.onnx": {
       "sha256": "72814a66195f3925c171197abc7a7d895c5e3cc1f25304c5f1abe82d14ed7ad9",
@@ -27,6 +28,14 @@
       "input": { "layout": "NCHW", "width": 480, "height": 480 },
       "training_run": "physical_print_segmentation_v33",
       "training_data": "75 legacy training pages, 75 labeled Princeton album sides and 284 generated layouts"
+    },
+    "album-prints-camera.onnx": {
+      "sha256": "33c8edab95bfc1c04dafb879667d852e7bfc6eb7adef55032de701cd8156d2f1",
+      "external_data_sha256": "6fb051a894c5c6cee410dd3192295e26b59e0c16d37fc07d91c70c231dee75be",
+      "license": "Apache-2.0 (Roboflow RF-DETR Seg Small; fine-tuned PhoSca derivative)",
+      "input": { "layout": "NCHW", "width": 480, "height": 480 },
+      "training_run": "physical_print_camera_480",
+      "training_data": "434 previous training pages, 90 color layouts and 260 staged camera views using training-only album sides and CC0 background materials"
     },
     "mixed-legacy-512.onnx": {
       "sha256": "1e95a1a90ff897df7099ff80675186ec1d8145f7bb07559fe918b3dd3a6db748",

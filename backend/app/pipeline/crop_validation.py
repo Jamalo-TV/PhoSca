@@ -52,6 +52,13 @@ def crop_validation_profile(settings: Settings) -> dict:
             path = settings.model_manifest_path.parent / name
             transformer = {"revision": 2, "model_sha256": _optional_hash(path),
                            "external_data_sha256": _optional_hash(path.with_suffix(".weights"))}
+            color_name = layout_refiner_name(entry, "color_transformer_detector")
+            if color_name and color_name != settings.yolo_model_path.name:
+                color_path = settings.model_manifest_path.parent / color_name
+                transformer.update(revision=3, color={
+                    "model_sha256": _optional_hash(color_path),
+                    "external_data_sha256": _optional_hash(color_path.with_suffix(".weights")),
+                })
     return {
         "pipeline_version": settings.pipeline_version,
         "precise_photo_crops": settings.enable_precise_photo_crops,
@@ -131,6 +138,8 @@ def segmentation_inference_error(segmentation: dict) -> str | None:
         result = segmentation.get(stage) or {}
         if "error" in result:
             return f"{stage}: {result['error']}"
+        if stage == "transformer_inference" and "error" in (result.get("outline_inference") or {}):
+            return f"transformer outline inference: {result['outline_inference']['error']}"
     return None
 
 
@@ -161,10 +170,26 @@ def transformer_run_matches(profile: dict, segmentation: dict, base_hash: str | 
     route = segmentation.get("transformer_inference")
     if expected is None:
         return route is None
-    return bool(isinstance(route, dict) and not route.get("error") and is_sha256(base_hash)
-                and route.get("base_sha256") == base_hash and route.get("revision") == expected["revision"]
-                and all(is_sha256(expected[key]) and route.get(key) == expected[key]
-                        for key in ("model_sha256", "external_data_sha256")))
+    if not isinstance(route, dict) or route.get("error") or not is_sha256(base_hash) or route.get("base_sha256") != base_hash:
+        return False
+    if expected.get("color") is not None and route.get("revision") == 3:
+        mode = route.get("source_mode")
+        if mode not in ("color", "monochrome"):
+            return False
+        if mode == "color":
+            outline = route.get("outline_inference")
+            if (not isinstance(outline, dict) or outline.get("error")
+                    or not all(is_sha256(expected[key]) and outline.get(key) == expected[key]
+                               for key in ("model_sha256", "external_data_sha256"))):
+                return False
+            expected = expected["color"]
+        elif route.get("outline_inference") is not None:
+            return False
+    elif route.get("revision") != 2 or "source_mode" in route:
+        return False
+    # A saved single-detector receipt still identifies the unchanged monochrome model.
+    return all(is_sha256(expected[key]) and route.get(key) == expected[key]
+               for key in ("model_sha256", "external_data_sha256"))
 
 
 def detector_calibration_profile(settings: Settings, *, segmentation: dict | None = None) -> dict | None:
@@ -179,8 +204,10 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
     if layout is not None and not is_sha256(layout["model_sha256"]):
         return None
     transformer = profile["transformer_inference"]
-    if transformer is not None and not all(is_sha256(transformer[key]) for key in ("model_sha256", "external_data_sha256")):
-        return None
+    if transformer is not None:
+        for record in (transformer, transformer.get("color")):
+            if record is not None and not all(is_sha256(record[key]) for key in ("model_sha256", "external_data_sha256")):
+                return None
     if segmentation is not None:
         route = segmentation.get("layout_inference") or {}
         matches_model = (_layout_run_matches(profile, segmentation, model) if route.get("selected")
