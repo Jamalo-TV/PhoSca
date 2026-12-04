@@ -421,6 +421,9 @@ def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path,
         return _supported_source_crop(photo, settings, page_hash=page_hash, neighbor_quads=[], transformer_verified=True)
 
     assert accepted()
+    sides["faint_outer_paper"] = True
+    assert not accepted()
+    del sides["faint_outer_paper"]
     sides["left"]["ambiguous"] = True
     assert not accepted()
     sides["left"]["ambiguous"] = False

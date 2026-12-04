@@ -41,6 +41,29 @@ def test_three_sided_rim_checks_the_source_beyond_the_missing_side(continues, ma
         assert full["status"] == "review_needed"
 
 
+def test_faint_paper_around_a_photo_is_recovered_only_with_clear_corners():
+    from app.pipeline.print_stock import find_faint_paper_outline
+
+    page = np.full((480, 640, 3), 204, np.uint8)
+    paper = _rect(106, 86, 544, 401)
+    motif = _rect(130, 107, 514, 369)
+    page[86:402, 106:545] = 200
+    page[107:370, 130:515] = np.random.default_rng(55).integers(20, 165, (263, 385, 1), dtype=np.uint8)
+    vertices = _vertices(motif, page)
+    crop = _crop(page, {}, {"source": "rf_detr_mask", "polygon": vertices, "visible_polygon": vertices},
+                 dual_mode=True, print_aspect_ratio=438 / 315)
+    full = crop.metadata["crop_modes"]["full_print"]
+    actual = normalized_vertices_to_pixels([[v["x"], v["y"]] for v in full["warp_quad"]], 640, 480)
+    assert np.max(np.abs(actual - paper)) < 2
+    assert crop.metadata["boundary_refinement"]["faint_outer_paper"]
+    assert full["status"] == "review_needed" and "PRINT_EDGE_CONFIRMATION_REQUIRED" in full["reason_codes"]
+    assert find_faint_paper_outline(page, paper, []) is None
+    assert find_faint_paper_outline(page, motif, [_rect(530, 115, 598, 280)]) is None
+    # Parallel bands continuing across the page are not four corners of a physical print.
+    page[86:402, :106] = page[86:402, 545:] = 200
+    assert find_faint_paper_outline(page, motif, []) is None
+
+
 def test_projected_aspect_bound_covers_prints_through_a_nominal_camera():
     from app.pipeline.perspective import _projected_ratio_error_bound
 

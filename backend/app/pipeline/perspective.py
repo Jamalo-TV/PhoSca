@@ -49,7 +49,7 @@ from app.pipeline.print_edges import (
     retry_ambiguous_stock_edge,
     rounded_stock_geometry,
 )
-from app.pipeline.print_stock import find_outer_stock_candidate, paper_continues_past_crop
+from app.pipeline.print_stock import find_faint_paper_outline, find_outer_stock_candidate, paper_continues_past_crop
 from app.pipeline.protected_regions import detect_protected_regions, merge_protected_regions, validate_protected_regions
 from app.pipeline.segmentation_filter import CONTRAST_COMPONENT_SOURCE, refine_visible_paper_rim
 
@@ -1200,6 +1200,12 @@ def _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, man
                 ):
                     refined, reasons = recovered, remaining
                     boundary = {**evidence, "seed": "local_outer_contour"}
+        if refined is not None and not reasons:
+            enclosing_paper = find_faint_paper_outline(page, refined, neighbors)
+            if enclosing_paper is not None:
+                refined = enclosing_paper
+                boundary = {**boundary, "faint_outer_paper": True}
+                reasons = [PRINT_EDGE_CONFIRMATION_REQUIRED]
         if refined is not None and "transformer_proposal_polygon" in mask:
             proposal = _explicit_quad(mask, "transformer_proposal_polygon", width, height)
             # A second fit can snap to the motif inside the already selected physical print.

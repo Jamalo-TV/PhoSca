@@ -193,6 +193,8 @@ def _supported_source_crop(
     proposal = mask.get("proposal_polygon") or mask.get("polygon")
     proposal_iou = _outline_iou(proposal, fitted)
     boundary = correction.get("boundary_refinement") or {}
+    if boundary.get("faint_outer_paper"):
+        return False
     sides = [boundary.get(name) or {} for name in ("top", "right", "bottom", "left")]
     # Every detector can agree on the motif when a pale physical border blends into the page.
     if all(edge.get("exterior_stock_band") and "observed_rim_lab" not in edge

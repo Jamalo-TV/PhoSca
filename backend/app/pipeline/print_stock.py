@@ -52,6 +52,103 @@ def _project(points: np.ndarray, transform: np.ndarray) -> np.ndarray:
     return cv2.perspectiveTransform(np.float32(points).reshape(1, -1, 2), transform)[0].reshape(points.shape)
 
 
+def _faint_paper_step(gray, transform, start, end, depths):
+    edge = end - start
+    outward = np.float32([edge[1], -edge[0]]) / np.linalg.norm(edge)
+    along = np.linspace(.11, .89, 80, dtype=np.float32)[:, None, None]
+    points = _project(start + along * edge + depths[None, :, None] * outward, transform)
+    valid = ((points > 1) & (points < np.array(gray.shape[::-1]) - 2)).all(axis=2)
+    samples = cv2.remap(gray, points[..., 0].copy(), points[..., 1].copy(), cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+    collar = samples[:, 8:12].mean(axis=1)
+    if np.median(collar) < 140 or np.percentile(np.abs(collar - np.median(collar)), 85) > 9:
+        return 0., 0.
+    smooth = cv2.GaussianBlur(samples, (5, 1), .9)
+    jump = smooth[:, 8:] - smooth[:, :-8]
+    quarters = np.stack([part.mean(axis=0) for part in np.array_split(jump, 4)])
+    step = np.median(quarters, axis=0)
+    sign = np.sign(step)
+    support = (quarters * sign).min(axis=0)
+    sharpness = np.median(smooth[:, 6:-2] - smooth[:, 2:-6], axis=0) * sign
+    offsets = depths[4:-4]
+    possible = ((offsets >= 5) & (sharpness >= .6) & (support >= 1) & (support >= .42 * abs(step))
+                & (abs(step) <= 35) & ((jump * sign >= .45).mean(axis=0) >= .68) & valid[:, 8:].all(axis=0))
+    ranked = np.argsort(-(support + .25 * abs(step) + .5 * sharpness))
+    for index in ranked[possible[ranked]]:
+        strip = samples[:, 9:index + 2]
+        if strip.shape[1] and np.percentile(np.abs(strip - collar[:, None]), 85) <= 6 and (
+            np.percentile(np.abs(strip - np.median(strip, axis=1, keepdims=True)), 90) <= 5
+        ):
+            return float(offsets[index]), float(step[index])
+    return 0., 0.
+
+
+def _paper_step_ends(gray, start, end, sign):
+    edge = end - start
+    outward = np.float32([edge[1], -edge[0]]) / np.linalg.norm(edge)
+    distance = np.float32([.025, .045, .065, .085, .11])
+    along = np.r_[np.arange(.12, .90, .02), distance, 1-distance, -distance, 1+distance].astype(np.float32)
+    points = start + along[:, None, None] * edge + np.float32([-6, -4, -3, 3, 4, 6])[None, :, None] * outward
+    valid = ((points > 1) & (points < np.array(gray.shape[::-1]) - 2)).all(axis=(1, 2))
+    samples = cv2.remap(gray, points[..., 0].copy(), points[..., 1].copy(), cv2.INTER_LINEAR)
+    jump = (samples[:, 3:].mean(axis=1) - samples[:, :3].mean(axis=1)) * sign
+    measurements = []
+    for part in np.split(np.arange(len(along)), np.arange(len(along) - 20, len(along), 5)):
+        available = valid[part]
+        measurements.append(np.median(jump[part][available]) if available.mean() >= .60 else np.nan)
+    mid, left, right, before, after = measurements
+    near = np.array([left, right]) >= max(.65, .45 * mid)
+    far = np.abs([before, after]) < max(1., .55 * mid)
+    return (mid >= 1) & near & far, float(np.median(samples[:-20, :3]))
+
+
+def find_faint_paper_outline(image: np.ndarray, quad: np.ndarray, neighbors) -> np.ndarray | None:
+    """Recover a wide pale margin only where a common faint step ends at adjacent corners."""
+    scale = min(1., 1400. / max(image.shape[:2]))
+    directions = np.roll(quad, -1, axis=0) - quad
+    lengths = np.linalg.norm(directions, axis=1) * scale
+    if lengths.min() < 48:
+        return None
+    normals = np.column_stack((directions[:, 1], -directions[:, 0])) / lengths[:, None]
+    probes = quad[:, None] + np.linspace(.11, .89, 32, dtype=np.float32)[None, :, None] * directions[:, None]
+    probes += 3.5 * normals[:, None]
+    collar = cv2.remap(image, probes[..., 0].copy(), probes[..., 1].copy(), cv2.INTER_LINEAR)
+    light = cv2.cvtColor(collar, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    median = np.median(light, axis=1)
+    if ((median >= 137) & (np.percentile(np.abs(light - median[:, None]), 85, axis=1) <= 12)).sum() < 3:
+        return None
+    if scale < 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    seed = quad * np.float32(scale)
+    size = np.float32([lengths[::2].mean(), lengths[1::2].mean()])
+    rect = _RECTANGLE * size
+    transform = cv2.getPerspectiveTransform(rect, seed)
+    depths = np.arange(-6, min(160., .23 * size.min()) + 8, dtype=np.float32)
+    offsets, steps = np.array([_faint_paper_step(gray, transform, a, b, depths)
+                               for a, b in zip(rect, np.roll(rect, -1, axis=0), strict=True)]).T
+    active = offsets >= max(8., .018 * lengths.min())
+    if active.sum() < 3 or steps[active].min() * steps[active].max() <= 0 or abs(steps[active]).max() > 10:
+        return None
+    top, right, bottom, left = offsets
+    candidate = _project(np.float32([[-left, -top], [size[0]+right, -top],
+                                     [size[0]+right, size[1]+bottom], [-left, size[1]+bottom]]), transform)
+    if (not cv2.isContourConvex(candidate)
+            or np.any((candidate < 1) | (candidate > np.array(gray.shape[::-1]) - 2))):
+        return None
+    ends = np.zeros((4, 2), dtype=bool)
+    tones = []
+    for i in np.flatnonzero(active):
+        ends[i], tone = _paper_step_ends(gray, candidate[i], candidate[(i + 1) % 4], np.sign(steps[i]))
+        tones.append(tone)
+    if min(tones) < 140 or np.ptp(tones) > 18 or np.sum(ends[:, 0] & np.roll(ends[:, 1], 1)) < 2:
+        return None
+    candidate /= np.float32(scale)
+    if any(cv2.intersectConvexConvex(candidate, cv2.convexHull(peer))[0] > 1 for peer in neighbors):
+        return None
+    return candidate
+
+
 def _sample(source: np.ndarray, transform: np.ndarray, across: np.ndarray, down: np.ndarray) -> np.ndarray | None:
     points = _project(np.stack(np.broadcast_arrays(across, down), axis=-1), transform)
     if np.any((points < 0) | (points > np.array(source.shape[1::-1]) - 1)):
