@@ -27,6 +27,7 @@ data/segmentation_training/images/**
 data/segmentation_training/labels/**
 data/segmentation_training/exports/**
 data/segmentation_training/*.json
+!data/segmentation_training/princeton-physical-prints-v33.json
 data/yolo_dataset/images/**
 !data/load_dataset/.gitkeep
 !data/raw_album_pages/.gitkeep
@@ -40,6 +41,7 @@ data/yolo_dataset/images/**
 models/**/*.onnx
 !models/bundled/yolov8-seg-album.onnx
 !models/album-layout-v32.onnx
+!models/album-prints-v33.onnx
 models/crop-validation.json
 models/paddleocr/**
 !models/paddleocr/.gitkeep

@@ -102,7 +102,7 @@ class _LetterboxTransform:
 
 
 @lru_cache(maxsize=4)
-def _cached_onnx_session(model_path: str, modified_ns: int):
+def _cached_onnx_session(model_path: str, modified_ns: int, external_data_sha256: str | None = None):
     import onnxruntime as ort
 
     available = set(ort.get_available_providers())
@@ -3057,7 +3057,7 @@ def _refine_source_contours(
     enclosing = {}
     with cache_peer_optical_edges(image, substrate):
         for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
-            if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE:
+            if item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE or item.mask.get("transformer_selected_polygon"):
                 continue
             neighbors = [other for i, other in enumerate(originals) if i != index]
             measured = measure_detected_visibility(
@@ -3070,7 +3070,7 @@ def _refine_source_contours(
                 candidates[index] = measured
         if settings.enable_classical_segmentation_fallback:
             for index, (item, own) in enumerate(zip(result.detections, originals, strict=True)):
-                if (item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE
+                if (item.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE or item.mask.get("transformer_selected_polygon")
                         or not item.geometry_valid or item.confidence <= .75
                         or item.mask.get("source") != "yolo_seg_mask" or item.mask.get("warp_quad")):
                     continue
@@ -3129,6 +3129,176 @@ def _refine_source_contours(
     }})
 
 
+def _unresolved_stock_seam(image: np.ndarray, first: np.ndarray, second: np.ndarray) -> bool:
+    """Test whether two proposed facing print edges share a continuous band of pale stock."""
+    first_edges = np.roll(first, -1, axis=0) - first
+    second_edges = np.roll(second, -1, axis=0) - second
+    first_lengths = np.linalg.norm(first_edges, axis=1)
+    second_lengths = np.linalg.norm(second_edges, axis=1)
+    shortest = min(first_lengths.min(), second_lengths.min())
+    if shortest < 30:
+        return False
+    reach = float(np.clip(.035 * shortest, 3, 12))
+    if np.any(np.maximum(first.min(axis=0), second.min(axis=0)) - np.minimum(first.max(axis=0), second.max(axis=0)) > reach):
+        return False
+    alignment = (first_edges / first_lengths[:, None]) @ (second_edges / second_lengths[:, None]).T
+    for i, j in np.argwhere(alignment < -.98):
+        start, edge = first[i], first_edges[i]
+        other, opposing = second[j], second_edges[j]
+        if first_lengths[i] > second_lengths[j]:
+            start, edge, other, opposing = other, opposing, start, edge
+        length = np.linalg.norm(opposing)
+        direction = opposing / length
+        normal = np.array([-direction[1], direction[0]])
+        points = start + np.linspace(.08, .92, 24)[:, None] * edge
+        along, distance = (points - other) @ direction, (points - other) @ normal
+        near = (along >= .06 * length) & (along <= .94 * length) & (abs(distance) <= reach)
+        if near.sum() < 12:
+            continue
+        # Cross both predicted edges at subpixel spacing so a narrow gap or change of stock tone is observable.
+        centers = points[near] - .5 * distance[near, None] * normal
+        radii = abs(distance[near]) / 2 + 3
+        offsets = radii[:, None] * np.linspace(-1, 1, 2 * int(np.ceil(reach + 3)) + 1)
+        samples = (centers[:, None, :] + offsets[:, :, None] * normal).astype(np.float32)
+        stripes = cv2.remap(image, samples[:, :, 0], samples[:, :, 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        tones = np.median(stripes, axis=1)
+        continuous = (np.ptp(stripes, axis=1).max(axis=1) <= 7) & (tones.min(axis=1) >= 155) & (np.ptp(tones, axis=1) <= 32)
+        if continuous.mean() >= .80:
+            return True
+    return False
+
+
+def _transformer_native_quads(image: np.ndarray, seeds: list[np.ndarray], *, strict: bool) -> list[np.ndarray]:
+    if not seeds:
+        return []
+    substrate = estimate_page_substrate(image, seeds)
+    sides = ("top", "right", "bottom", "left")
+    result = []
+    for i, seed in enumerate(seeds):
+        fitted, evidence, reasons = refine_print_boundary(
+            image, seed, substrate=substrate, neighbor_polygons=seeds[:i] + seeds[i + 1:],
+        )
+        supported = not strict or (not reasons and all(
+            (evidence.get(s, {}).get("support") or 0.) >= .80 and
+            (evidence.get(s, {}).get("corner_support") or 0.) >= .50 for s in sides
+        ))
+        chosen = seed
+        if fitted is not None and supported:
+            seed_area, fitted_area = cv2.contourArea(seed), cv2.contourArea(fitted)
+            intersection = cv2.intersectConvexConvex(seed, fitted)[0]
+            iou = intersection / max(1., seed_area + fitted_area - intersection)
+            if fitted_area >= (.97 if strict else .95) * seed_area and (not strict or iou >= .85):
+                chosen = fitted
+        result.append(chosen)
+    return result
+
+
+def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, settings: Settings) -> SegmentationResult:
+    route = result.metadata.get("transformer_inference")
+    if not route:
+        return result
+    from app.pipeline.model_registry import verify_model_artifact
+    from app.pipeline.rf_detr import infer_print_masks
+
+    route = dict(route)
+    metadata = result.metadata | {"transformer_inference": route}
+    try:
+        path = settings.model_manifest_path.parent / route["name"]
+        artifact = verify_model_artifact(path, settings.model_manifest_path, model_id=path.name)
+        weights = artifact.get("external_data_sha256")
+        route.update(model_sha256=artifact["sha256"], external_data_sha256=weights)
+        session = _cached_onnx_session(str(path.resolve()), path.stat().st_mtime_ns, weights)
+        predictions = infer_print_masks(session, image, max(.50, settings.yolo_proposal_threshold))
+        height, width = image.shape[:2]
+        seeds, scores, contours = [], [], []
+        for score, contour in predictions:
+            if len(contour) < 4:
+                continue
+            seed, _ = quad_from_polygon(contour)
+            seeds.append(_clamp_points(seed, width, height))
+            scores.append(score)
+            contours.append(contour)
+        if predictions and not seeds:
+            raise ValueError("Transformer produced no usable print contours")
+        if not seeds:
+            # The learned detector can miss small prints. A separately traced physical outline must confirm a fallback.
+            physical = (_find_separated_contrast_prints(image, settings, closed_rims_only=True)
+                        if result.detections else [])
+            fallback = [d for d in result.detections if d.geometry_valid and any(
+                _proposal_overlap(_detection_polygon(d), _detection_polygon(p)).iou >= .95 for p in physical
+            )]
+            route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
+            return SegmentationResult(fallback, metadata)
+        fitted = _transformer_native_quads(image, seeds, strict=True)
+        old, base_seeds = [], []
+        for d in result.detections:
+            try:
+                seed, _ = quad_from_polygon(normalized_vertices_to_pixels(_detection_polygon(d), width, height))
+            except ValueError:
+                continue
+            old.append(d)
+            base_seeds.append(seed)
+        base = _transformer_native_quads(image, base_seeds, strict=False)
+        scale = np.float32([max(1, width - 1), max(1, height - 1)])
+        overlaps = np.array([[_proposal_overlap(seed / scale, q / scale).iou for q in base] for seed in seeds])
+        ambiguous = set()
+        for i, j in combinations(range(len(seeds)), 2):
+            if _unresolved_stock_seam(image, seeds[i], seeds[j]):
+                ambiguous.update((i, j))
+        selected = []
+        retained = 0
+        for i, (seed, quad, score) in enumerate(zip(seeds, fitted, scores, strict=True)):
+            # A matching base outline can supply native geometry, but only for a unique print.
+            matches = np.flatnonzero(overlaps[i] >= .40)
+            original = None
+            peer = None
+            if len(matches) == 1:
+                j = int(matches[0])
+                if overlaps[i, j] >= .90 and np.count_nonzero(overlaps[:, j] >= .40) == 1 and old[j].geometry_valid:
+                    if old[j].mask.get("source") == "yolo_seg_mask":
+                        peer = _normalized_polygon(base_seeds[j], width, height)
+                    if cv2.contourArea(base[j]) >= .97 * cv2.contourArea(seed):
+                        original, quad = old[j], base[j]
+            if i in ambiguous:
+                original, quad = None, seed
+            d = _make_detection(
+                box={}, points=quad, confidence=original.confidence if original else score, image_width=width,
+                image_height=height, settings=settings, source=original.mask["source"] if original else "rf_detr_mask",
+                detector_source=original.mask.get("detector_source", "yolo_onnx") if original else "rf_detr_onnx",
+            )
+            if d is None:
+                raise ValueError("Transformer print has degenerate geometry")
+            if original is not None:
+                retained += 1
+                mask = original.mask | d.mask | {
+                    "scores": (original.mask.get("scores") or {}) | d.mask["scores"],
+                    "proposal_polygon": original.mask.get("proposal_polygon") or original.mask["polygon"],
+                    "visible_polygon": original.mask.get("visible_polygon") or original.mask["polygon"],
+                }
+                d = replace(d, mask=mask, review_reasons=list(dict.fromkeys(original.review_reasons + d.review_reasons)))
+            else:
+                d = replace(d, mask=d.mask | {"visible_polygon": _normalized_polygon(contours[i], width, height)})
+            chosen = d.mask["polygon"]
+            mask = d.mask | {"transformer_proposal_polygon": _normalized_polygon(seed, width, height),
+                             "transformer_selected_polygon": chosen}
+            if peer is not None:
+                mask["transformer_peer_polygon"] = peer
+            if i in ambiguous:
+                mask["transformer_ownership_conflict"] = True
+                d = replace(d, review_reasons=list(dict.fromkeys([*d.review_reasons, "PRINT_POSSIBLY_OCCLUDED"])))
+            selected.append(replace(d, mask=mask))
+        rejected = paper_and_edge_rejection_reasons(image, [d.mask["polygon"] for d in selected], source_image=image)
+        removed = {i: reason for i, reason in rejected.items() if selected[i].mask["source"] == "rf_detr_mask"}
+        selected = [d for i, d in enumerate(selected) if i not in removed]
+        selected.sort(key=lambda d: (d.bounding_box["y1"], d.bounding_box["x1"]))
+        route.update(proposals=len(predictions), selected=len(selected), retained_base_outlines=retained,
+                     rejected_paper_or_edge=list(removed.values()))
+        return SegmentationResult(selected, metadata)
+    except Exception as exc:
+        route["error"] = str(exc) or type(exc).__name__
+        return SegmentationResult(result.detections, metadata)
+
+
 def segment_album_page(
     image: np.ndarray, settings: Settings, *, source_image: np.ndarray | None = None,
     protected_regions: list[dict] | None = None,
@@ -3143,6 +3313,7 @@ def segment_album_page(
         result = refine_album_page_result(image, result, source_image=evidence_source if settings.enable_precise_photo_crops else None)
         if settings.enable_precise_photo_crops:
             result = _refine_album_windows(evidence_source, result)
+            result = _route_transformer_prints(evidence_source, result, settings)
     model_path = settings.visible_mask_model_path
     if not settings.enable_precise_photo_crops:
         return result
@@ -3153,7 +3324,8 @@ def segment_album_page(
 
     fixed_indices = {index for index, detection in enumerate(result.detections)
                      if detection.mask.get("source") == ALBUM_WINDOW_SOURCE
-                     or detection.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE}
+                     or detection.mask.get("detector_source") == CONTRAST_COMPONENT_SOURCE
+                     or detection.mask.get("transformer_selected_polygon")}
     refinable = [index for index in range(len(result.detections)) if index not in fixed_indices]
     originals = [_detection_polygon(result.detections[index]) for index in refinable]
     fixed = [_detection_polygon(result.detections[index]) for index in sorted(fixed_indices)]
@@ -3338,6 +3510,10 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
 
             started = perf_counter()
             base_artifact = metadata.get("model_artifact", {})
+            if (settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback
+                    and base_artifact.get("transformer_detector")):
+                metadata["transformer_inference"] = {"revision": 1, "name": base_artifact["transformer_detector"],
+                                                     "base_sha256": base_artifact["sha256"]}
             session, target_width, target_height, infer = _onnx_detector(model_path, base_artifact, settings)
             detections, transform, outputs = infer(image)
             inputs = _boundary_inputs(image) if detections else None

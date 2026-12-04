@@ -1132,7 +1132,8 @@ def _inspect_print(
         return _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, manual,
                               allow_page_face_overlap, protect_regions, enable_classical_retry, substrate)
 
-    fields = tuple(mask.get(k) for k in ("warp_quad", "source", "detector_source", "album_window_occluded", "visible_polygon"))
+    fields = tuple(mask.get(k) for k in ("warp_quad", "source", "detector_source", "album_window_occluded",
+                                         "visible_polygon", "transformer_proposal_polygon", "transformer_ownership_conflict"))
     try:
         parameters = json.dumps((fields, regions), sort_keys=True, separators=(",", ":"), default=lambda v: v.tolist())
     except (TypeError, ValueError, AttributeError):
@@ -1153,7 +1154,8 @@ def _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, man
     rounded_stock = False
     rounded_outline = None
     edge_confirmation = False
-    if dual_mode and not manual and mask.get("warp_quad") is None:
+    shared_stock = not manual and mask.get("transformer_ownership_conflict") is True
+    if dual_mode and not manual and not shared_stock and mask.get("warp_quad") is None:
         if substrate is None:
             substrate = estimate_page_substrate(page, [visible if visible is not None else quad, *neighbors])
         refined, boundary, reasons = refine_print_boundary(
@@ -1194,6 +1196,13 @@ def _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, man
                 ):
                     refined, reasons = recovered, remaining
                     boundary = {**evidence, "seed": "local_outer_contour"}
+        if refined is not None and "transformer_proposal_polygon" in mask:
+            proposal = _explicit_quad(mask, "transformer_proposal_polygon", width, height)
+            # A second fit can snap to the motif inside the already selected physical print.
+            if proposal is not None and cv2.intersectConvexConvex(proposal, refined)[0] < .97 * cv2.contourArea(proposal):
+                refined = None
+                boundary = {}
+                reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
         vis_vertices = mask.get("visible_polygon")
         vis_poly = (
             normalized_vertices_to_pixels([[float(p["x"]), float(p["y"])] for p in vis_vertices], width, height)
@@ -1226,7 +1235,7 @@ def _measure_print(page, quad, mask, visible, neighbors, regions, dual_mode, man
             and (evidence.get("corner_support") or 0) >= 0.8
             and "observed_rim_lab" in evidence and index not in inferred
         }
-        occluded = _neighbor_occlusion(page, quad, visible, neighbors, inferred_sides=inferred, observed_sides=observed)
+        occluded = shared_stock or _neighbor_occlusion(page, quad, visible, neighbors, inferred_sides=inferred, observed_sides=observed)
         missing_stock = not reasons and not occluded and missing_corner_material(page, quad)
         if _clipped_visible_corner(quad, visible) or occluded:
             reasons.append("PRINT_POSSIBLY_OCCLUDED")
@@ -1453,7 +1462,7 @@ def correct_photo_crop(
     rectified_to_page = np.linalg.inv(matrix)
     left = top = right = bottom = 0
     if not dual_mode and trim_border and allow_border_expansion and protection["passed"] and mask.get("source") in {
-        "yolo_box", "yolo_seg_mask", "classical_min_area_rect", "classical_border_quad", "chromatic_mount_boundary"
+        "yolo_box", "yolo_seg_mask", "rf_detr_mask", "classical_min_area_rect", "classical_border_quad", "chromatic_mount_boundary"
     }:
         left, top, right, bottom = _analysis_padding(destination, rectified_to_page, width, height)
     page_to_analysis = matrix.copy()

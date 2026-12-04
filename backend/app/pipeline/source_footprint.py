@@ -29,6 +29,10 @@ def _binding(mode: dict, source_hash: str, output_hash: str) -> str:
     return sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def crop_asset_receipt(mode: dict, source_hash: str, output_hash: str) -> dict:
+    return {"revision": 1, "binding": _binding(mode, source_hash, output_hash), "jpeg_sha256": output_hash}
+
+
 def measure_source_footprint(image: np.ndarray, mode: dict, source_hash: str, output_hash: str) -> dict | None:
     """Require the same exterior material and a localized outward edge on all four sides."""
     points = _points(mode.get("warp_quad"))
@@ -61,8 +65,9 @@ def measure_source_footprint(image: np.ndarray, mode: dict, source_hash: str, ou
     if (supported.mean(axis=1).min() < .85 or localized.mean(axis=1).min() < .70
             or np.round(np.percentile(exterior, 85, axis=1), 1).max() > 14.):
         return None
-    return {"revision": 1, "binding": _binding(mode, source_hash, output_hash), "jpeg_sha256": output_hash,
-            "chromatic_backing": bool(np.linalg.norm(backing[1:] - 128.) >= 12.)}
+    return crop_asset_receipt(mode, source_hash, output_hash) | {
+        "chromatic_backing": bool(np.linalg.norm(backing[1:] - 128.) >= 12.),
+    }
 
 
 @lru_cache(maxsize=512)
@@ -71,7 +76,8 @@ def _jpeg_hash(path: Path, modified_ns: int, size: int) -> str:
 
 
 def matches_source_footprint(receipt: dict, mode: dict, source_hash: str | None, path: str, neighbors: list) -> bool:
-    if not isinstance(receipt, dict) or receipt.get("revision") != 1 or not is_sha256(source_hash):
+    if (not isinstance(receipt, dict) or receipt.get("revision") != 1 or not is_sha256(source_hash)
+            or not mode.get("page_to_output") or not mode.get("shape")):
         return False
     digest = receipt.get("jpeg_sha256")
     if not is_sha256(digest) or receipt.get("binding") != _binding(mode, source_hash, digest):

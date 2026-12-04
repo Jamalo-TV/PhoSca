@@ -49,3 +49,32 @@ def test_model_registry_rejects_tampered_or_unlicensed_artifact(tmp_path) -> Non
     manifest.write_text(json.dumps({"models": {"model.onnx": {"sha256": "0" * 64, "license": ""}}}))
     with pytest.raises(ModelArtifactError):
         verify_model_artifact(model, manifest)
+
+
+def test_transformer_calibration_binds_both_artifacts_and_base(tmp_path):
+    from app.config import Settings
+    from app.pipeline.crop_validation import crop_validation_profile, transformer_run_matches
+    from app.pipeline.model_registry import ModelArtifactError, sha256, verify_model_artifact
+
+    base, graph, weights = [tmp_path / name for name in ("base.onnx", "print.onnx", "print.weights")]
+    for path in (base, graph, weights):
+        path.write_bytes(path.name.encode())
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"models": {
+        base.name: {"sha256": sha256(base), "license": "test", "transformer_detector": graph.name},
+        graph.name: {"sha256": sha256(graph), "license": "test", "external_data_sha256": sha256(weights)},
+    }}))
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost",
+                        MODEL_MANIFEST_PATH=manifest, YOLO_MODEL_PATH=base, ENABLE_PRECISE_PHOTO_CROPS=True,
+                        ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=True, REQUIRE_REGISTERED_MODELS=True)
+    profile = crop_validation_profile(settings)
+    verified = verify_model_artifact(graph, manifest)
+    receipt = {"revision": 1, "base_sha256": sha256(base), "model_sha256": verified["sha256"],
+               "external_data_sha256": verified["external_data_sha256"]}
+    assert transformer_run_matches(profile, {"transformer_inference": receipt}, sha256(base))
+    assert not transformer_run_matches(profile, {}, sha256(base))
+    assert not transformer_run_matches(profile, {"transformer_inference": receipt}, "0" * 64)
+    weights.write_bytes(b"changed parameters")
+    assert not transformer_run_matches(crop_validation_profile(settings), {"transformer_inference": receipt}, sha256(base))
+    with pytest.raises(ModelArtifactError, match="external weights"):
+        verify_model_artifact(graph, manifest)

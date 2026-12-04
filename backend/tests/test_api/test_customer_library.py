@@ -333,6 +333,16 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert cv2.imwrite(path, cv2.resize(scene, (400, 270)))
     assert _supported_source_crop(photo, settings, route)
     assert not _supported_source_crop(photo, settings, route | {"model_sha256": "c" * 64})
+    from app.pipeline.model_registry import sha256
+    from app.pipeline.source_footprint import crop_asset_receipt
+    photo.segmentation_mask.update(transformer_proposal_polygon=outline, transformer_peer_polygon=outline)
+    full["page_to_output"] = [[1, 0, -12], [0, 1, -10], [0, 0, 1]]
+    metadata["correction"].update(quad_validation={"local_scale_variation": 1.01},
+                                  transformer_crop_receipt=crop_asset_receipt(full, "a"*64, sha256(Path(path))))
+    assert _supported_source_crop(photo, settings, page_hash="a"*64, neighbor_quads=[], transformer_verified=True)
+    assert not _supported_source_crop(photo, settings, page_hash="b"*64, neighbor_quads=[], transformer_verified=True)
+    assert not _supported_source_crop(photo, settings, page_hash="a"*64, neighbor_quads=[outline], transformer_verified=True)
+    assert not _supported_source_crop(photo, settings, page_hash="a"*64, neighbor_quads=[])
     for side in sides.values():
         side["exterior_stock_band"] = True
     assert not _supported_source_crop(photo, settings, route)

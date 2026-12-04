@@ -52,20 +52,26 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
     expected_hash = record.get("sha256")
     if not isinstance(expected_hash, str) or len(expected_hash) != 64:
         raise ModelArtifactError(f"model artifact lacks a SHA-256: {identifier}")
-    actual_hash = sha256(model_path)
+    actual_hash = artifact_digest(model_path)
     if actual_hash.lower() != expected_hash.lower():
         raise ModelArtifactError(f"model artifact hash mismatch: {identifier}")
     if not record.get("license"):
         raise ModelArtifactError(f"model artifact lacks license metadata: {identifier}")
     verified = {"id": identifier, "sha256": actual_hash, "license": record["license"], "input": record.get("input")}
-    refiner = layout_refiner_name(record)
-    if refiner and refiner != identifier:
-        verified["layout_refiner"] = refiner
+    for field in ("layout_refiner", "transformer_detector"):
+        companion = layout_refiner_name(record, field)
+        if companion and companion != identifier:
+            verified[field] = companion
+    if "external_data_sha256" in record:
+        shard = model_path.with_suffix(".weights")
+        if not shard.is_file() or artifact_digest(shard) != record["external_data_sha256"]:
+            raise ModelArtifactError(f"external weights missing or hash mismatch: {shard.name}")
+        verified["external_data_sha256"] = record["external_data_sha256"]
     return verified
 
 
-def layout_refiner_name(record: dict) -> str | None:
-    name = record.get("layout_refiner")
+def layout_refiner_name(record: dict, field: str = "layout_refiner") -> str | None:
+    name = record.get(field)
     return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.onnx", name) else None
 
 

@@ -17,7 +17,7 @@ from app.pipeline.model_registry import layout_refiner_name, load_model_manifest
 from app.pipeline.protected_regions import HAAR_MAX_DIM
 from app.pipeline.segmentation_filter import DETECTION_MAX_DIM, SOURCE_CONTOUR_REVISION
 
-CROP_VALIDATION_SCHEMA = 32
+CROP_VALIDATION_SCHEMA = 33
 CROP_VALIDATION_UNAVAILABLE = "CROP_VALIDATION_UNAVAILABLE"
 
 
@@ -36,15 +36,22 @@ def _optional_hash(path: Path) -> str | None:
 
 def crop_validation_profile(settings: Settings) -> dict:
     visible_model = settings.visible_mask_model_path if settings.enable_precise_photo_crops else None
-    layout = None
+    layout = transformer = None
     if settings.require_registered_models and settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback:
         try:
             entry = load_model_manifest(settings.model_manifest_path).get(settings.yolo_model_path.name, {})
-            name = layout_refiner_name(entry) if isinstance(entry, dict) else None
         except (OSError, ValueError):
-            name = None
+            entry = {}
+        if not isinstance(entry, dict):
+            entry = {}
+        name = layout_refiner_name(entry)
         if name and name != settings.yolo_model_path.name:
             layout = {"revision": 3, "model_sha256": _optional_hash(settings.model_manifest_path.parent / name)}
+        name = layout_refiner_name(entry, "transformer_detector")
+        if name and name != settings.yolo_model_path.name:
+            path = settings.model_manifest_path.parent / name
+            transformer = {"revision": 1, "model_sha256": _optional_hash(path),
+                           "external_data_sha256": _optional_hash(path.with_suffix(".weights"))}
     return {
         "pipeline_version": settings.pipeline_version,
         "precise_photo_crops": settings.enable_precise_photo_crops,
@@ -66,6 +73,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         "model_set_risk": 3 if settings.enable_precise_photo_crops else None,
         "mirrored_inference": 1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None,
         "layout_inference": layout,
+        "transformer_inference": transformer,
         "local_paper_rejection": 2 if settings.enable_classical_segmentation_fallback else None,
         "concentric_mount_resolution": (
             2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
@@ -112,13 +120,14 @@ def segmentation_matches_crop_profile(settings: Settings, segmentation: dict) ->
     if (segmentation.get("layout_inference") or {}).get("selected"):
         if not _layout_run_matches(expected, segmentation, _optional_hash(settings.yolo_model_path)):
             return False
-    return _matches_refinement(expected, segmentation)
+    return (_matches_refinement(expected, segmentation)
+            and transformer_run_matches(expected, segmentation, _optional_hash(settings.yolo_model_path)))
 
 
 def segmentation_inference_error(segmentation: dict) -> str | None:
     if "onnx_error" in segmentation:
         return f"full-page inference: {segmentation['onnx_error']}"
-    for stage in ("dense_tile_inference", "deskew_inference", "gap_inference", "mirrored_inference", "layout_inference", "visible_mask_refinement", "source_contour_refinement"):
+    for stage in ("dense_tile_inference", "deskew_inference", "gap_inference", "mirrored_inference", "layout_inference", "transformer_inference", "visible_mask_refinement", "source_contour_refinement"):
         result = segmentation.get(stage) or {}
         if "error" in result:
             return f"{stage}: {result['error']}"
@@ -147,6 +156,17 @@ def _layout_run_matches(profile: dict, segmentation: dict, base_hash: str | None
                 and layout["model_sha256"] == route.get("model_sha256") == (segmentation.get("model_artifact") or {}).get("sha256"))
 
 
+def transformer_run_matches(profile: dict, segmentation: dict, base_hash: str | None) -> bool:
+    expected = profile.get("transformer_inference")
+    route = segmentation.get("transformer_inference")
+    if expected is None:
+        return route is None
+    return bool(isinstance(route, dict) and not route.get("error") and is_sha256(base_hash)
+                and route.get("base_sha256") == base_hash and route.get("revision") == expected["revision"]
+                and all(is_sha256(expected[key]) and route.get(key) == expected[key]
+                        for key in ("model_sha256", "external_data_sha256")))
+
+
 def detector_calibration_profile(settings: Settings, *, segmentation: dict | None = None) -> dict | None:
     profile = crop_validation_profile(settings)
     model = _optional_hash(settings.yolo_model_path)
@@ -158,16 +178,20 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
     layout = profile["layout_inference"]
     if layout is not None and not is_sha256(layout["model_sha256"]):
         return None
+    transformer = profile["transformer_inference"]
+    if transformer is not None and not all(is_sha256(transformer[key]) for key in ("model_sha256", "external_data_sha256")):
+        return None
     if segmentation is not None:
         route = segmentation.get("layout_inference") or {}
         matches_model = (_layout_run_matches(profile, segmentation, model) if route.get("selected")
                          else (segmentation.get("model_artifact") or {}).get("sha256") == model)
-        if segmentation_inference_error(segmentation) or not matches_model or not _matches_refinement(profile, segmentation):
+        if (segmentation_inference_error(segmentation) or not matches_model or not _matches_refinement(profile, segmentation)
+                or not transformer_run_matches(profile, segmentation, model)):
             return None
     return {"model_sha256": model, **{key: profile[key] for key in (
         "pipeline_version", "precise_photo_crops", "model_registry_sha256", "visible_mask_refinement", "source_contour_refinement",
         "print_boundary", "detection_working_max_dim", "local_paper_rejection", "protected_face_max_dim",
-        "classical_fallback", "classical_line_pairs", "model_set_risk", "mirrored_inference", "layout_inference", "concentric_mount_resolution",
+        "classical_fallback", "classical_line_pairs", "model_set_risk", "mirrored_inference", "layout_inference", "transformer_inference", "concentric_mount_resolution",
         "separated_contrast_prints", "empty_drawn_frame_rejection",
         "album_window_detection", "dense_tile_inference", "capture_surface_and_gap_detection",
         "deskew_inference", "proposal_threshold",

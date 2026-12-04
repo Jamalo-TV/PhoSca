@@ -18,8 +18,9 @@ from app.config import Settings
 from app.models import Album, ExtractedPhoto, Page, PageStatus, PhotoStatus
 from app.pipeline.confidence import is_sha256
 from app.pipeline.crop_sampling import OWNED_BILINEAR
-from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, segmentation_inference_error
+from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, crop_validation_profile, segmentation_inference_error, transformer_run_matches
 from app.pipeline.geometry import normalized_polygon_overlap
+from app.pipeline.model_registry import artifact_digest
 from app.pipeline.source_footprint import matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
@@ -151,7 +152,7 @@ def _source_content(path: str, shape: dict) -> str:
 
 def _supported_source_crop(
     photo: ExtractedPhoto, settings: Settings, layout_route: dict | None = None,
-    *, page_hash: str | None = None, neighbor_quads: list | None = None,
+    *, page_hash: str | None = None, neighbor_quads: list | None = None, transformer_verified: bool = False,
 ) -> bool:
     """Assess the untrimmed customer JPEG using the detected mask and the measured print edges."""
     metadata = photo.enhancement_applied or {}
@@ -161,7 +162,8 @@ def _supported_source_crop(
     variant = released_variant_from_photo(photo)
     if (not photo.geometry_valid or photo.status == PhotoStatus.failed
             or photo.segmentation_confidence is None or photo.segmentation_confidence < settings.yolo_confidence_threshold
-            or mask.get("source") not in {"yolo_seg_mask", "chromatic_mount_boundary"}
+            or mask.get("source") not in {"yolo_seg_mask", "rf_detr_mask", "chromatic_mount_boundary"}
+            or (mask.get("source") == "rf_detr_mask" and not transformer_verified)
             or variant not in {"original", "source_corrected"}
             or variant_path_from_photo(photo, variant) != correction.get("untrimmed_path")
             or correction.get("status") != "completed" or correction.get("rounded_stock_detected")
@@ -247,6 +249,14 @@ def _supported_source_crop(
     )
     if consensus:
         consensus = _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"
+    if (transformer_verified and near_flat and neighbor_quads is not None
+            and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .97
+            and _outline_iou(mask.get("transformer_peer_polygon"), fitted) >= .97
+            and all((edge.get("support") or 0) >= .60 for edge in sides)
+            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+                                         correction["untrimmed_path"], neighbor_quads)
+            and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
+        consensus = True
     if independent or consensus:
         allowed.update({"PRINT_CORNERS_UNCERTAIN", "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
                         "PRINT_EDGE_CONFIRMATION_REQUIRED"})
@@ -290,6 +300,14 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             active_hash = route.get("model_sha256") if route.get("selected") else route.get("base_sha256")
             if active_hash != segmentation["model_artifact"]["sha256"]:
                 route = {}
+            transformer_verified = False
+            if segmentation.get("transformer_inference"):
+                try:
+                    transformer_verified = transformer_run_matches(
+                        crop_validation_profile(settings), segmentation, artifact_digest(settings.yolo_model_path),
+                    )
+                except OSError:
+                    pass
             quads = []
             for photo in photos:
                 correction = (photo.enhancement_applied or {}).get("correction") or {}
@@ -298,6 +316,7 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             for index, (photo, item) in enumerate(zip(photos, items)):
                 if item["needs_check"] and item["image"] and _supported_source_crop(
                     photo, settings, route, page_hash=page.file_hash_sha256, neighbor_quads=quads[:index] + quads[index + 1:],
+                    transformer_verified=transformer_verified,
                 ):
                     item["needs_check"] = False
                     accepted_sources.add(photo.id)

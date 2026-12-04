@@ -1,0 +1,44 @@
+"""Decode the registered single-class RF-DETR Seg Small album model."""
+
+import cv2
+import numpy as np
+
+
+def infer_print_masks(session, image_bgr: np.ndarray, confidence_threshold: float) -> list[tuple[float, np.ndarray]]:
+    """Return confidence and the largest outer mask contour in source pixel-center coordinates."""
+    if image_bgr.dtype != np.uint8 or image_bgr.ndim != 3 or image_bgr.shape[2] != 3 or not image_bgr.size:
+        raise ValueError("RF-DETR requires a nonempty 8-bit BGR image")
+    if not 0 <= confidence_threshold <= 1:
+        raise ValueError("RF-DETR confidence threshold must be between zero and one")
+
+    # Training stretched both axes to 480. Resize float pixels to preserve bilinear samples.
+    rgb = cv2.resize(image_bgr.astype(np.float32), (480, 480), interpolation=cv2.INTER_LINEAR)[:, :, ::-1]
+    normalized = (rgb / 255.0 - np.float32([.485, .456, .406])) / np.float32([.229, .224, .225])
+    tensor = np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
+    logits, masks = session.run(["labels", "masks"], {"input": tensor})
+    if logits.shape != (1, 100, 2) or masks.shape != (1, 100, 120, 120):
+        raise ValueError("Unexpected RF-DETR album model output shape")
+    if not np.isfinite(logits).all():
+        raise ValueError("RF-DETR returned non-finite class logits")
+
+    # Class 0 is the trained print class. Each query has an independent sigmoid score.
+    scores = 1.0 / (1.0 + np.exp(-np.clip(logits[0, :, 0], -80, 80)))
+    height, width = image_bgr.shape[:2]
+    detections = []
+    for index in np.argsort(-scores, kind="stable"):
+        score = float(scores[index])
+        if score <= confidence_threshold:
+            break
+        logit_mask = masks[0, index]
+        if not np.isfinite(logit_mask).all():
+            raise ValueError("RF-DETR returned a non-finite print mask")
+        # The reference decoder interpolates logits before binarizing the native-size mask.
+        binary = (cv2.resize(logit_mask, (width, height), interpolation=cv2.INTER_LINEAR) > 0).astype(np.uint8)
+        contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            contour = max(contours, key=cv2.contourArea)
+            if cv2.contourArea(contour) >= 8:
+                polygon = cv2.approxPolyDP(contour, .005 * cv2.arcLength(contour, True), True).reshape(-1, 2)
+                if len(polygon) >= 3:
+                    detections.append((score, polygon))
+    return detections
