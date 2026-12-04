@@ -16,6 +16,8 @@ A correct crop overlaps the manually traced outer paper by at least 90% intersec
 
 Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Of the 93 JPEGs, 76 correctly matched distinct physical prints (81.7%) and 17 failed the match (18.3%). Of the 97 reference prints, 21 lacked a correct JPEG. At 50% overlap, 91 of the 97 prints matched a JPEG. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 70 of the 76 correct crops. It requested review on 14 pages where every crop passed 90%, including ten where every crop passed 95%.
 
+We reran the final build at `d798158` on all 99 distinct customer scans after freezing the studio-card and repeat-review changes. Every scan retained the same detection count as the paper-edge release. Across the 21 manually outlined pages, all 93 JPEG hashes, crop coordinates, selected variants and first-scan review decisions matched the preceding evaluation. All 101 supplied files retained their original hashes.
+
 ## What changed
 
 PhoSca uses the archival detector for monochrome or uniformly tinted captures. On pages with locally distinct colors it uses the camera-trained detector to locate physical prints. A second transformer supplies an alternative outline for each unique match. PhoSca compares the proposed paper edges, their midpoint and the surrounding material on the original scan. It adopts a different outline only when the native edge measurements improve. Rounded and occluded prints retain their visible masks. A malformed edge fragment can be discarded while the other prints on the page finish processing.
@@ -24,7 +26,7 @@ The archival detector sometimes outlines a whole album leaf on a monochrome-look
 
 An ordinary full-print JPEG can clear an aspect-ratio warning when the registered transformer agrees with the saved outline, the source shows all four paper edges and corners, and the protected-content, nearby-print and JPEG checks pass. A customer who explicitly approves a page can keep that approval when a review rule changes. The stored approval binds the source page, the included photos, their outlines, the selected variants and the JPEG bytes. Edits and rescans invalidate it.
 
-The review screen now identifies which JPEG bytes the operator saw. If a scan replaces a JPEG while that screen is open, confirmation asks the operator to reload. A successful confirmation clears the corresponding photo warnings as well as the page warning. The image URL changes when the bytes change, even if the file keeps its original name.
+The review screen identifies which JPEG bytes the operator saw. If a scan replaces a JPEG while that screen is open, confirmation asks the operator to reload. Once the operator approves a page, PhoSca records the approval for each visible photo. Editing or removing one outline preserves approval for the unchanged photos. A change to the source, outline, selected variant or JPEG reopens that photo for review. Production export requires confirmation of the edited page and its photo count. Pages approved by the previous release acquire individual approvals on their first edit when the saved outputs still match.
 
 PhoSca also records the source, outline and output JPEG for individually detected transformer proposals. Replaying the review decision on 1,407 saved exports across 469 public evaluation pages cleared 13 additional crops and seven complete pages. All 13 exceeded 97.6% paper overlap and passed the source-pixel check. All seven pages had the correct count and every crop exceeded 95% overlap. The replay includes repeated variants of the same sources. The customer test had no additional automatic clearances.
 
@@ -154,8 +156,38 @@ To clear a customer review automatically, the new path checks that the exposed a
 
 Two further public tests exposed limits on automatically removing review prompts. A DINOv2-Small classifier fitted on 12,108 public examples and calibrated on 2,604 separate examples identified 42 illustrated catalog cards as photos. It also labeled six genuine photographs of album pages as documents in each of three copy-photo controls. A search that removed known prints from a page and ran the detector again found 33 additional outlines across six public cohorts. None matched a missed reference print at 50% overlap. Both experiments stayed outside the release. [DINOv2 model documentation](https://huggingface.co/facebook/dinov2-small)
 
+## Printed illustrations and wide photograph borders
+
+We rendered 96 additional test pages using 29 public Minnesota image textures, with 72 separate prints and 24 non-photographic items. The reference outline marked the physical paper, including wide and low-contrast borders. An illustrated catalog form had zero reference prints. A separate photographic reproduction of that form had one. Reference outlines, counts and source hashes were fixed before the desktop run.
+
+The desktop produced the right count on 80 of 96 pages. Of 72 reference prints, 69 had matching saved JPEGs at 95% overlap. The app warned about 46 of those 69 and produced 13 extra JPEGs. Of the 30 pages it marked ready, seven showed an illustrated form that it had counted as a photo.
+
+We tested three independent ways to inspect doubtful crops. Tracing the surrounding album paper verified 52 previously flagged outputs at 95% overlap in the earlier public tests. On additional controls it also accepted an inset photo and a printed card. Docling Heron, applied both to the full page and to each crop, sometimes identified the illustrated part of a wide-bordered print as the entire photo. In one case the accepted outline overlapped only 55% of the physical print. [Suzuki and Abe on contour tracing](https://www.sciencedirect.com/science/article/pii/0734189X85900167) · [Official Docling Heron model](https://huggingface.co/docling-project/docling-layout-heron)
+
+A separate local segmentation model trained on 17,214 windows from 1,040 public training images. Checkpoint selection used 2,340 windows from 80 different source images. Its mean mask overlap on validation positives was 94.6%. On the 96-page challenge, evaluating three different views of each saved crop still confidently accepted an illustrated form and rejected a genuine photographic copy of a catalog. Moving the outline to the model's estimate also lost correct paper boundaries on both faint-stock tests. These experiments did not qualify for use in first-scan approval or export.
+
+## Studio portraits photographed beside a color guide
+
+The camera detector sometimes stops at the portrait inside a studio card, cutting off the photographer's credit. When PhoSca sees six equally spaced color patches outside a single light card, it checks whether three brightness thresholds trace the same four paper edges and the archival detector agrees with that outline. A second paper band around the inner image can identify a separate photo mounted on a larger board. The final check compares the measured card against the crop that would actually be saved, after the ordinary paper-edge refinements. PhoSca expands a clipped crop, flags the change and preserves an already matching JPEG and its review decision. [Kodak color separation guide](https://www.kodak.com/en/motion/page/color-separation-guides-and-gray-scales/) · [Columbia Libraries on positioning a guide and scale](https://www1.columbia.edu/sec/cu/libraries/bts/digital_scriptorium/technical/image_contribution/standards.html)
+
+| Digitized cards with a saved JPEG at 95% paper overlap | Previous branch | Final branch |
+| --- | ---: | ---: |
+| Nine evenly spaced cards from Zürich album GKN 440 | 4 / 9 | 7 / 9 |
+| Remaining cards from the same album | 20 / 32 | 24 / 32 |
+| Both published cards from a second album, GKN 441 | 1 / 2 | 1 / 2 |
+
+On GKN 440, both versions found 33 of the 41 cards. Seven previously clipped JPEGs gained their outer paper. The other JPEGs matched their previous hashes, and all 41 pages kept their previous review state. The second album is a separate test from the same institution. Its two JPEGs and review decisions also matched the preceding release. The 43 source scans have public identifiers, checksums and manually traced outlines. [First album](https://doi.org/10.7891/e-manuscripta-63837) · [Second album](https://doi.org/10.7891/e-manuscripta-37294) · [Reference outlines](../data/evaluation/zb-zurich-portrait-references.json)
+
+On 64 additional rendered controls, the criteria rejected the illustrated forms, labels and larger album leaves as alternative card boundaries. On another 45 controls containing a portrait mounted on a second piece of stock, the source measurements vetoed all four larger mounts proposed with high confidence by the archival detector. The color-guide test did not activate on 556 earlier public scan paths.
+
+We also tested whether agreement between both detectors and the measured card would justify clearing review. Three of the 43 real scans passed that agreement test, including one incorrect outline. None of the three passed the additional checks for exposed backing and photographic tones. The release preserves the existing first-scan review decision on matching cards.
+
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
 
 The release at `f5baacb` passed all 14 frontend tests. All 431 backend tests passed in a clean checkout at `c5bc89f`, which adds explicit database settings to one test. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
+
+At `50b9cc8`, all 434 backend tests and all 14 frontend tests passed in a clean checkout. The rebuilt Windows app opened in WebView2. The watched-folder test exported the same four museum JPEGs after approval. Removing one outline reopened the page for confirmation and left zero warnings on the three unchanged photos. After confirmation, all three exported JPEGs matched their original hashes.
+
+The final application at `d798158` passed all 438 backend tests, including the optional ONNX training-switch test, and all 14 frontend tests. Its clean Windows build opened in WebView2 and passed the same watched-folder, approval, edit and byte-for-byte export checks.

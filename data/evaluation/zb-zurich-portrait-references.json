@@ -1,0 +1,1349 @@
+{
+  "collection": "[Photographie-Album], Switzerland, by 16 July 1890. Zentralbibliothek Zürich, GKN 440.",
+  "source": "https://doi.org/10.7891/e-manuscripta-63837",
+  "manifest": "https://www.e-manuscripta.ch/i3f/v20/1825898/manifest",
+  "license": "Public Domain Mark",
+  "selection": "Every fifth canvas starting with the first formed the nine-page development set. The other 32 form the test set. All come from one album and digitization setup.",
+  "reference": "One physical photographic card per scan. The outlines follow the visible outer stock, including the printed studio credit, and exclude the separate color scale. Coordinates are normalized pixel centers. Rounded corners are approximated with four vertices.",
+  "pages": [
+    {
+      "canvas": 1,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825353",
+      "input_sha256": "66475cd0ed529f7e4647656f76f0d62ce2ba88d10da5a6d1f0fa9ad1ae03ebfe",
+      "size": [
+        1000,
+        1118
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0318725,
+            0.024911
+          ],
+          [
+            0.6294821,
+            0.0320285
+          ],
+          [
+            0.6294821,
+            0.975089
+          ],
+          [
+            0.0278884,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 2,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825357",
+      "input_sha256": "2b8aa0216c2a0003378fac8513cac9056220b1fa861971e48bf02ae594c321b1",
+      "size": [
+        1000,
+        1088
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0298507,
+            0.0273973
+          ],
+          [
+            0.6218905,
+            0.0273973
+          ],
+          [
+            0.6218905,
+            0.9771689
+          ],
+          [
+            0.0298507,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 3,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825362",
+      "input_sha256": "09d7e41e2eb45da27a1f2a075e463c1fa7933061ed32729256b500ccff9c4911",
+      "size": [
+        1000,
+        1118
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0255102,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.9726027
+          ],
+          [
+            0.0306122,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 4,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825366",
+      "input_sha256": "9e553c5d93a1ab86f548f4c04e9135e86b2f75768e07502f7c6f8bf6df0a7c13",
+      "size": [
+        1000,
+        1073
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0294118,
+            0.0228311
+          ],
+          [
+            0.6372549,
+            0.0273973
+          ],
+          [
+            0.6372549,
+            0.9771689
+          ],
+          [
+            0.0294118,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 5,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825371",
+      "input_sha256": "d2eca88ad846dd7fefc4fc79dbf72066a99573afbfe9d7ed1b503dd46834cddf",
+      "size": [
+        1000,
+        1091
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0298507,
+            0.0273973
+          ],
+          [
+            0.6268657,
+            0.0273973
+          ],
+          [
+            0.6218905,
+            0.9771689
+          ],
+          [
+            0.0298507,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 6,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825376",
+      "input_sha256": "9e65cba4f43ff8373808da34e4c1c8d1e552f28b07a64f18b2940eb32d8c4882",
+      "size": [
+        1000,
+        1094
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0272374,
+            0.0284698
+          ],
+          [
+            0.618677,
+            0.0320285
+          ],
+          [
+            0.6225681,
+            0.975089
+          ],
+          [
+            0.0233463,
+            0.9715302
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 7,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825380",
+      "input_sha256": "dffdb1633ff295b6d614ed0d40a7f30b1cbe92131f7176e520412962c3f13db4",
+      "size": [
+        1000,
+        1115
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0255102,
+            0.0273973
+          ],
+          [
+            0.627551,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.9726027
+          ],
+          [
+            0.0306122,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 8,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825385",
+      "input_sha256": "675395aee1602b6f1d6bfd4e03cc26673827f4a50abca0f91b6f5e983ae67af9",
+      "size": [
+        1000,
+        1119
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0306122,
+            0.0273973
+          ],
+          [
+            0.6377551,
+            0.0273973
+          ],
+          [
+            0.6377551,
+            0.9771689
+          ],
+          [
+            0.0255102,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 9,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825390",
+      "input_sha256": "cc063c2ed15c2f20c8bb6260015a23a9cdec82af826aca01fd894dec2bca75af",
+      "size": [
+        1000,
+        1112
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0304569,
+            0.0273973
+          ],
+          [
+            0.6345178,
+            0.0273973
+          ],
+          [
+            0.6345178,
+            0.9771689
+          ],
+          [
+            0.0253807,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 10,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825395",
+      "input_sha256": "4ec60e5be57c79e6d5e9a5f8b91daeb623a0315a6cf3c55e523f607716cf9136",
+      "size": [
+        1000,
+        1095
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.03,
+            0.0273973
+          ],
+          [
+            0.635,
+            0.0273973
+          ],
+          [
+            0.635,
+            0.9771689
+          ],
+          [
+            0.03,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 11,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825400",
+      "input_sha256": "3baca9fba5b350258e3c9d23fb7c31426f7faf48b745cb13ef40aa790b5917d6",
+      "size": [
+        1000,
+        1100
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.027451,
+            0.024911
+          ],
+          [
+            0.6313725,
+            0.0284698
+          ],
+          [
+            0.6313725,
+            0.975089
+          ],
+          [
+            0.027451,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 12,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825404",
+      "input_sha256": "b8d55717e14789037ee327c5ff5b5e02d8c00b8a08a45e93dd25215c5cf6a1cd",
+      "size": [
+        1000,
+        1115
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0306122,
+            0.0273973
+          ],
+          [
+            0.627551,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.9771689
+          ],
+          [
+            0.0306122,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 13,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825409",
+      "input_sha256": "4011652ffcfe07a74a930e04cb930756f1366262a7dad3443d1824eb74b4fa07",
+      "size": [
+        1000,
+        1029
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.028169,
+            0.0273973
+          ],
+          [
+            0.6525822,
+            0.0228311
+          ],
+          [
+            0.657277,
+            0.9771689
+          ],
+          [
+            0.0234742,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 14,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825414",
+      "input_sha256": "d44c4a8b990fc4cba0d35f297c6065551d6dc289597dfa3ac940d416b77c6240",
+      "size": [
+        1000,
+        1110
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0304569,
+            0.0273973
+          ],
+          [
+            0.6345178,
+            0.0228311
+          ],
+          [
+            0.6345178,
+            0.9771689
+          ],
+          [
+            0.0253807,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 15,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825419",
+      "input_sha256": "2481c76b485fb0c093f2842bea0b162caafd53b3d903468b25f9e1638e031973",
+      "size": [
+        1000,
+        1117
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0306122,
+            0.0228311
+          ],
+          [
+            0.627551,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.9771689
+          ],
+          [
+            0.0306122,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 16,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825424",
+      "input_sha256": "edda2899cd2921605c1377dd86f9440593d73e02645c45734530f2cdd2fd2753",
+      "size": [
+        1000,
+        1112
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0316206,
+            0.0284698
+          ],
+          [
+            0.6245059,
+            0.0320285
+          ],
+          [
+            0.6284585,
+            0.9715302
+          ],
+          [
+            0.027668,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 17,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825429",
+      "input_sha256": "50b78bf2c16789c40404768ab50ecfded8092969c4c7c77f178d7264f754b870",
+      "size": [
+        1000,
+        1081
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0295567,
+            0.0273973
+          ],
+          [
+            0.635468,
+            0.0228311
+          ],
+          [
+            0.635468,
+            0.9771689
+          ],
+          [
+            0.0295567,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 18,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825433",
+      "input_sha256": "f67f18a8d05c370697d79299ed360f6a6dd758affc31d15d0a6cae1be15b5718",
+      "size": [
+        1000,
+        1117
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0306122,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.0273973
+          ],
+          [
+            0.6326531,
+            0.9771689
+          ],
+          [
+            0.0306122,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 19,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825447",
+      "input_sha256": "48fd8a01bd874f39a254cc69813b1419b67b1dfc3eb3e8a89965f2abe56ef959",
+      "size": [
+        1000,
+        1111
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0304569,
+            0.0228311
+          ],
+          [
+            0.6243655,
+            0.0273973
+          ],
+          [
+            0.6294416,
+            0.9771689
+          ],
+          [
+            0.0304569,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 20,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825452",
+      "input_sha256": "afb17574a42c4f3a062b5f67aabe3f627db58acc71ef39ad881ba0682e9e57d1",
+      "size": [
+        1000,
+        1070
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0292683,
+            0.0273973
+          ],
+          [
+            0.6341463,
+            0.0273973
+          ],
+          [
+            0.6341463,
+            0.9726027
+          ],
+          [
+            0.0292683,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 21,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825456",
+      "input_sha256": "d3844bf46243b17cedb8e144b51e89a16cf9f60ee8f0de13eafc1f7a029f4b44",
+      "size": [
+        1000,
+        1037
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0295203,
+            0.0284698
+          ],
+          [
+            0.6420664,
+            0.024911
+          ],
+          [
+            0.6494465,
+            0.9715302
+          ],
+          [
+            0.0258303,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 22,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825461",
+      "input_sha256": "6284f65c302f26da4ac121e964472df0c9da9c0ba630d265413b36688d123840",
+      "size": [
+        1000,
+        1074
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0343137,
+            0.0273973
+          ],
+          [
+            0.6323529,
+            0.0273973
+          ],
+          [
+            0.6323529,
+            0.9771689
+          ],
+          [
+            0.0294118,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 23,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825466",
+      "input_sha256": "4fdf0a4f0b758213273f06ff7462b1cb5ab1b933d074f5b24d9cb6602d238d04",
+      "size": [
+        1000,
+        1118
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0306122,
+            0.0273973
+          ],
+          [
+            0.627551,
+            0.0273973
+          ],
+          [
+            0.627551,
+            0.9771689
+          ],
+          [
+            0.0255102,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 24,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825470",
+      "input_sha256": "a8b6c5ff01f0d9466ce5daf447aecb731eabd3cd3eabc72a4960fef6b12206de",
+      "size": [
+        1000,
+        1103
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.030303,
+            0.0273973
+          ],
+          [
+            0.6313131,
+            0.0273973
+          ],
+          [
+            0.6313131,
+            0.9771689
+          ],
+          [
+            0.030303,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 25,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825475",
+      "input_sha256": "9f444644e640c74f4efecf8d3f178fd769f7f0c289ed32b8839161db426243bd",
+      "size": [
+        1000,
+        1092
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.03,
+            0.0273973
+          ],
+          [
+            0.645,
+            0.0273973
+          ],
+          [
+            0.64,
+            0.9771689
+          ],
+          [
+            0.03,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 26,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825480",
+      "input_sha256": "ce38ec629c2c0bdc404f01d10782041cf129c69b27a009627474a131aed16b41",
+      "size": [
+        1000,
+        1110
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0316206,
+            0.0284698
+          ],
+          [
+            0.6284585,
+            0.0284698
+          ],
+          [
+            0.6324111,
+            0.975089
+          ],
+          [
+            0.0316206,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 27,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825485",
+      "input_sha256": "73a61e0b074a09d93664a64ed5eca583337489a223aba850448fee5e7b650891",
+      "size": [
+        1000,
+        1064
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0291262,
+            0.0273973
+          ],
+          [
+            0.6359223,
+            0.0228311
+          ],
+          [
+            0.631068,
+            0.9771689
+          ],
+          [
+            0.0291262,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 28,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825490",
+      "input_sha256": "f3a69cfdbf1f581bab3380a8d0d9f0a114ba07aa18fc7ad3cc602794fc776921",
+      "size": [
+        1000,
+        1085
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.029703,
+            0.0273973
+          ],
+          [
+            0.6386139,
+            0.0228311
+          ],
+          [
+            0.6435644,
+            0.9771689
+          ],
+          [
+            0.029703,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 29,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825494",
+      "input_sha256": "d56e6c036840cb6328488e92ef33fc713d14bd6416fbe70c9aff7db59c3c381b",
+      "size": [
+        1000,
+        1112
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0304569,
+            0.0273973
+          ],
+          [
+            0.6345178,
+            0.0273973
+          ],
+          [
+            0.6345178,
+            0.9771689
+          ],
+          [
+            0.0304569,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 30,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825558",
+      "input_sha256": "eced890911caf2b8ec3da5afb309ac660f69b49c1694dd495d7b7bc80f820509",
+      "size": [
+        1000,
+        1039
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0331754,
+            0.0319635
+          ],
+          [
+            0.6445498,
+            0.0228311
+          ],
+          [
+            0.6445498,
+            0.9726027
+          ],
+          [
+            0.0236967,
+            0.9817352
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 31,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825563",
+      "input_sha256": "ff093ec640da56d9996f5e6a003529cd42af091000603c7c20f174a0b350f84d",
+      "size": [
+        1000,
+        1096
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.03125,
+            0.0284698
+          ],
+          [
+            0.6328125,
+            0.0284698
+          ],
+          [
+            0.6328125,
+            0.9715302
+          ],
+          [
+            0.03125,
+            0.9786477
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 32,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825568",
+      "input_sha256": "a74b692c1e6ad1915da5481008291c26036c11861bcc41e7a8d50e2a86810894",
+      "size": [
+        1000,
+        1081
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0295567,
+            0.0319635
+          ],
+          [
+            0.635468,
+            0.0273973
+          ],
+          [
+            0.635468,
+            0.9771689
+          ],
+          [
+            0.0295567,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 33,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825572",
+      "input_sha256": "b210bff2c50904f69fb569ac8b600fe89a90866d4fca076333fdb3867bd82ab0",
+      "size": [
+        1000,
+        1131
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0309278,
+            0.0228311
+          ],
+          [
+            0.628866,
+            0.0228311
+          ],
+          [
+            0.628866,
+            0.9771689
+          ],
+          [
+            0.0309278,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 34,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825577",
+      "input_sha256": "42a33ebead67244c31dec306a02c6a2eebebbd60a3f19262d12bde4e119d01c7",
+      "size": [
+        1000,
+        1096
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.03,
+            0.0228311
+          ],
+          [
+            0.635,
+            0.0228311
+          ],
+          [
+            0.635,
+            0.9771689
+          ],
+          [
+            0.03,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 35,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825581",
+      "input_sha256": "4d3c8677cf3ebf9fddb5ba4a9d522af090d53bb93d398d06b1f15ca3cb3ba5a9",
+      "size": [
+        1000,
+        1048
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0334928,
+            0.0228311
+          ],
+          [
+            0.6507177,
+            0.0319635
+          ],
+          [
+            0.6411483,
+            0.9771689
+          ],
+          [
+            0.0287081,
+            0.9726027
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 36,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825586",
+      "input_sha256": "80807d76573688919d53688356c06fb13314684d1ccb06e3bbc99fc1d9949243",
+      "size": [
+        1000,
+        1089
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0348837,
+            0.0284698
+          ],
+          [
+            0.6356589,
+            0.0284698
+          ],
+          [
+            0.6356589,
+            0.975089
+          ],
+          [
+            0.0271318,
+            0.975089
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 37,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825591",
+      "input_sha256": "3e872ab226047ce9217f45243a450d019d70974c00d10e93955416408c0acd89",
+      "size": [
+        1000,
+        1129
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0309278,
+            0.0273973
+          ],
+          [
+            0.6237113,
+            0.0273973
+          ],
+          [
+            0.6237113,
+            0.9771689
+          ],
+          [
+            0.0309278,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 38,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825595",
+      "input_sha256": "1f2df105c90e572f7ae9d01631a592e537032482ab5bd0092c670368ca352a8d",
+      "size": [
+        1000,
+        1093
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.03,
+            0.0273973
+          ],
+          [
+            0.635,
+            0.0228311
+          ],
+          [
+            0.635,
+            0.9771689
+          ],
+          [
+            0.03,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 39,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825632",
+      "input_sha256": "d4d440246e95e5ac8a9c9cfb5a21bfe11d9952764b2863165f2cd129325eda50",
+      "size": [
+        1000,
+        1048
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0287081,
+            0.0273973
+          ],
+          [
+            0.6411483,
+            0.0273973
+          ],
+          [
+            0.6411483,
+            0.9726027
+          ],
+          [
+            0.0287081,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 40,
+      "split": "test",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825637",
+      "input_sha256": "bfda79dd423a760bdeb51dacdbd5b8f148c8c194fd4dfc4b564e2e7e84538968",
+      "size": [
+        1000,
+        987
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0315315,
+            0.0182648
+          ],
+          [
+            0.6486486,
+            0.0319635
+          ],
+          [
+            0.6486486,
+            0.9771689
+          ],
+          [
+            0.027027,
+            0.9771689
+          ]
+        ]
+      ]
+    },
+    {
+      "canvas": 41,
+      "split": "development",
+      "url": "https://www.e-manuscripta.ch/download/webcache/1000/1825661",
+      "input_sha256": "bab493dd59b0a1abb51981ac62ee8146b5358bd4a6a163925d56cfe320b56406",
+      "size": [
+        1000,
+        919
+      ],
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0824742,
+            0.082397
+          ],
+          [
+            0.604811,
+            0.082397
+          ],
+          [
+            0.604811,
+            0.917603
+          ],
+          [
+            0.0790378,
+            0.9213483
+          ]
+        ]
+      ]
+    }
+  ],
+  "independent_album": {
+    "collection": "Zentralbibliothek Zürich, GKN 441, Franz Hagenbuch and Richard Wagner portraits.",
+    "source": "https://doi.org/10.7891/e-manuscripta-37294",
+    "license": "Public Domain Mark",
+    "selection": "Both canvases published in the manifest. Selected and traced after freezing the algorithm.",
+    "pages": [
+      {
+        "canvas": 1,
+        "url": "https://www.e-manuscripta.ch/download/webcache/1000/1275318",
+        "input_sha256": "3ed82d64b16ac3ff9701f4a895a64c7e26a4af868f3cce3bcb6128b6fc53263b",
+        "size": [
+          1000,
+          1140
+        ],
+        "count": 1,
+        "visible_paper": [
+          [
+            [
+              0.0228758,
+              0.017192
+            ],
+            [
+              0.6797386,
+              0.0200573
+            ],
+            [
+              0.6797386,
+              0.982808
+            ],
+            [
+              0.0228758,
+              0.982808
+            ]
+          ]
+        ]
+      },
+      {
+        "canvas": 2,
+        "url": "https://www.e-manuscripta.ch/download/webcache/1000/1275313",
+        "input_sha256": "aaa2292b72d4cfbb3876d1760866f4dec1133ef6d82286d5a94400d866456f87",
+        "size": [
+          1000,
+          1106
+        ],
+        "count": 1,
+        "visible_paper": [
+          [
+            [
+              0.0222222,
+              0.017192
+            ],
+            [
+              0.6761905,
+              0.017192
+            ],
+            [
+              0.6761905,
+              0.982808
+            ],
+            [
+              0.0222222,
+              0.982808
+            ]
+          ]
+        ]
+      }
+    ]
+  }
+}
