@@ -184,8 +184,19 @@ async def test_scan_check_and_photo_downloads_match_visible_results(client, monk
     assert flagged["state"] == "check"
     check = f"{base}/pages/{page_id}/check"
     assert (await client.post(check, json={"revision": ready["revision"]})).status_code == 409
-    assert (await client.post(check, json={"revision": flagged["revision"]})).status_code == 200
-    assert (await client.get(base)).json()["pages"][0]["state"] == "ready"
+    assert flagged["photos"][0]["needs_check"]
+    photo_file.write_bytes(jpg("purple"))
+    assert (await client.post(check, json={"revision": flagged["revision"]})).status_code == 409
+    refreshed = (await client.get(base)).json()["pages"][0]
+    assert refreshed["revision"] != flagged["revision"]
+    assert refreshed["photos"][0]["image"] != flagged["photos"][0]["image"]
+    assert (await client.get(refreshed["photos"][0]["image"])).content == jpg("purple")
+    assert (await client.post(check, json={"revision": refreshed["revision"]})).status_code == 200
+    accepted = (await client.get(base)).json()["pages"][0]
+    assert accepted["state"] == "ready" and not accepted["photos"][0]["needs_check"]
+    photo_file.write_bytes(jpg("blue"))
+    changed = (await client.get(base)).json()["pages"][0]
+    assert changed["state"] == "check" and changed["photos"][0]["needs_check"]
     assert (await client.delete(f"/api/v1/photos/{photo_id}")).status_code == 204
     assert (await client.get(base + "/download/photos")).status_code == 404
     assert (await client.get(ready["photos"][0]["image"])).status_code == 404

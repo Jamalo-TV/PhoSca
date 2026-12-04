@@ -309,21 +309,27 @@ def _supported_source_crop(
                          and _source_content(correction["untrimmed_path"], full.get("shape") or {}) not in {"caption", "unavailable"})
 
 
-def page_crop_digest(page: Page, photos: list[ExtractedPhoto], items: list[dict]) -> str | None:
+def _bind_review_files(page: Page, photos: list[ExtractedPhoto], items: list[dict]) -> str | None:
+    """Version the displayed image URLs and identify the exact crops submitted for approval."""
     crops = []
     for photo, item in zip(photos, items, strict=True):
         files = customer_files(photo)
         if not files.primary:
-            return None
+            continue
         try:
             digest = jpeg_digest(files.primary)
         except OSError:
-            return None
+            item["image"] = None
+            item["needs_check"] = True
+            continue
+        item["image"] = photo_image_url(photo, files.variant, content_sha256=digest)
         crops.append([str(photo.id), item["box"], item["corners"], files.variant, digest])
+    if len(crops) != len(items):
+        return None
     return sha256(json.dumps([page.file_hash_sha256, crops], sort_keys=True).encode()).hexdigest()
 
 
-def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> dict:
+def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> tuple[dict, str | None]:
     items = [describe_photo(photo) for photo in photos]
     # Bind the decision to the visible results; a later edit or rescan can ask again.
     snapshot = [page.file_hash_sha256, page.status.value, page.blur_score, page.error_message,
@@ -334,6 +340,7 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
     state = page.status.value
     reason = None
     quality_note = None
+    digest = None
     if page.status in {PageStatus.completed, PageStatus.review_needed}:
         accepted_sources = set()
         segmentation = ((metadata.get("steps") or {}).get("segmentation") or {})
@@ -370,9 +377,13 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             if accepted_sources and not checked:
                 revision = sha256(json.dumps(snapshot, default=str, sort_keys=True).encode()).hexdigest()
                 checked = metadata.get("customer_checked") == revision
+        digest = _bind_review_files(page, photos, items)
+        # The revision confirmed by the client must name the JPEGs visible when the review opened.
+        revision = sha256(json.dumps([revision, digest]).encode()).hexdigest()
+        checked = digest is not None and (checked or metadata.get("customer_checked") == revision)
         approved_crops = metadata.get("customer_checked_crops")
         if approved_crops is not None:
-            checked = is_sha256(approved_crops) and page_crop_digest(page, photos, items) == approved_crops
+            checked = is_sha256(approved_crops) and digest == approved_crops
         if not items:
             reason = ("PhoSca hat keine Fotos gefunden. Markiere fehlende Fotos oder bestätige die Seite ohne Fotos."
                       if german else "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is.")
@@ -396,11 +407,18 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             else:
                 reason = softness
         state = "check" if reason and not checked else "ready"
+        if checked:
+            for item in items:
+                item["needs_check"] = False
     return {
         "id": page.id, "name": page.original_filename, "state": state,
         "reason": reason if state == "check" else None, "quality_note": quality_note, "revision": revision, "photos": items,
         "edits_to_confirm": bool(metadata.get("customer_edited")) and not checked,
-    }
+    }, digest
+
+
+def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> dict:
+    return page_review(page, photos, settings, german=german)[0]
 
 
 def describe_production_page(page: Page, photos: list[ExtractedPhoto], settings: Settings):

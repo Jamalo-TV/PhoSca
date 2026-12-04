@@ -280,9 +280,9 @@ def released_variant_from_photo(photo: Any) -> str:
     return select_safe_variant(variants, photo_status=getattr(photo, "status", None), metadata=metadata)
 
 
-def photo_image_url(photo: Any, variant: str | None = None) -> str:
+def photo_image_url(photo: Any, variant: str | None = None, *, content_sha256: str | None = None) -> str:
     metadata = getattr(photo, "enhancement_applied", None) or {}
-    version = metadata.get("released_asset_id") or (metadata.get("correction") or {}).get("asset_id")
+    version = content_sha256 or metadata.get("released_asset_id") or (metadata.get("correction") or {}).get("asset_id")
     params = {"variant": variant} if variant else {}
     if version:
         params["v"] = str(version)
