@@ -40,7 +40,7 @@ class ValidatedUpload:
 def inspect_image_content(content: bytes, *, max_image_pixels: int, max_image_frames: int, extension: str = "") -> dict:
     """Decode-verify an upload before persisting it.
 
-    The primary SDR image of a JPEG with an HDR gain map counts as one page.
+    A JPEG with an auxiliary gain map or declared camera thumbnail counts as one page.
     """
     try:
         with open_scan_image(BytesIO(content), extension=extension, max_pixels=max_image_pixels) as probe:

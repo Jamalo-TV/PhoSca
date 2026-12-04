@@ -74,6 +74,37 @@ def test_camera_jpeg_gain_map_does_not_count_as_a_second_page() -> None:
     assert metadata["equivalent_focal_mm"] == 24
 
 
+@pytest.mark.parametrize("second_type,accepted", [(0x010001, True), (0x010002, True), (0x020002, False), (0, False)])
+def test_camera_jpeg_auxiliary_frame_type_controls_page_import(second_type, accepted) -> None:
+    from struct import pack_into
+    from app.pipeline.image_ops import load_image_with_metadata
+    from app.utils.file_security import inspect_image_content
+
+    buffer = BytesIO()
+    Image.new("RGB", (80, 60), "red").save(buffer, format="MPO", save_all=True,
+                                           append_images=[Image.new("RGB", (16, 12), "blue")])
+    data = bytearray(buffer.getvalue())
+    with Image.open(buffer) as image:
+        mp = next(payload[4:] for marker, payload in image.applist if marker == "APP2" and payload.startswith(b"MPF\0"))
+    index = Image.Exif()
+    index.load(mp)
+    start = data.index(index[0xB002])
+    pack_into("<I", data, start, (1 << 31) | 0x030000)
+    pack_into("<H", data, start + 12, 2)
+    pack_into("<I", data, start + 16, (1 << 30) | second_type)
+    if not accepted:
+        with pytest.raises(HTTPException, match="multi-frame"):
+            inspect_image_content(bytes(data), max_image_pixels=5000, max_image_frames=1)
+        with pytest.raises(ValueError, match="Could not read image"):
+            load_image_with_metadata(BytesIO(data))
+        return
+    header = inspect_image_content(bytes(data), max_image_pixels=5000, max_image_frames=1)
+    bgr, decoded = load_image_with_metadata(BytesIO(data))
+    assert header["frame_policy"] == decoded["frame_policy"] == "primary_with_thumbnail"
+    assert header["frames"] == 2 and bgr.shape == (60, 80, 3)
+    assert bgr[0, 0, 2] > 250 and bgr[0, 0, 0] < 5
+
+
 @pytest.mark.parametrize(("focal", "zoom", "expected"), [(35, 1, 35), (35, 2, None), (0, 1, None)])
 def test_only_valid_unzoomed_camera_tags_constrain_source_crop_aspect(tmp_path, focal, zoom, expected):
     import piexif

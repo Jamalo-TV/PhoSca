@@ -10,6 +10,14 @@ def primary_frame_policy(image: Image.Image) -> str:
     frames = int(getattr(image, "n_frames", 1))
     if frames == 1:
         return "single_frame"
+    if image.format == "MPO":
+        entries = image.mpinfo[0xB002]  # Pillow decodes the MP Index when it opens the container.
+        attributes = [entry["Attribute"] for entry in entries]
+        thumbnails = {"Large Thumbnail (VGA Equivalent)", "Large Thumbnail (Full HD Equivalent)"}
+        if (len(attributes) == frames and entries[0]["DataOffset"] == 0
+                and attributes[0]["MPType"] == "Baseline MP Primary Image" and attributes[0]["DependentParentImageFlag"]
+                and all(entry["DependentChildImageFlag"] and entry["MPType"] in thumbnails for entry in attributes[1:])):
+            return "primary_with_thumbnail"
     # Pillow can expose the auxiliary gain map as the second frame of an MPO.
     if image.format == "MPO" and frames == 2:
         for marker, payload in getattr(image, "applist", ()):
