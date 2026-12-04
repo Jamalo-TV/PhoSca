@@ -535,7 +535,7 @@ async def perspective_correction_task_logic(
         # Combined calibration is bound to the base, routing policy and registered refiner.
         profile_model = route.get("base_sha256") if route.get("selected") else model.get("sha256")
         evidence = None
-        if not camera_aspect and segmentation_matches_crop_profile(settings, segmentation):
+        if not camera_aspect and not correction_metadata.get("reference_target_print") and segmentation_matches_crop_profile(settings, segmentation):
             evidence = crop_validation_evidence(settings, profile_model)
         auto_review = automatic_crop_review_reasons(
             settings, photo.segmentation_confidence, photo.geometry_valid,

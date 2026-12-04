@@ -29,6 +29,7 @@ from app.pipeline.image_ops import normalized_box_to_pixels, save_jpeg
 from app.pipeline.motif_boundary import close_motif_outline, motif_outline_corners_supported, trace_motif_boundary
 from app.pipeline.orientation import correct_photo_orientation, rotate_image
 from app.pipeline.paper_lines import locate_paper_lines
+from app.pipeline.reference_target import clips_reference_print
 from app.pipeline.page_plane import (
     PRINT_ASPECT_REFERENCE_REVIEW,
     MeasuredPrintReference,
@@ -1442,6 +1443,22 @@ def correct_photo_crop(
                     boundary_refinement = {}
                     if PRINT_EDGE_CONFIRMATION_REQUIRED not in full_reasons:
                         full_reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
+    target_used = False
+    if (dual_mode and not manual and not mask.get("warp_quad") and mask.get("reference_target_outline") and not neighbor_polygons
+            and not corner_mount_detected and not mask.get("transformer_ownership_conflict")):
+        try:
+            target = _explicit_quad(mask, "reference_target_outline", width, height)
+        except ValueError:
+            target = None
+        # Leave the JPEG and its review decision intact when native refinement already recovered the card.
+        if target is not None and clips_reference_print(src_points, target):
+            target_protection = validate_protected_regions(target, regions, width=width, height=height)
+            if target_protection["passed"]:
+                src_points, quad_metrics, protection = target, _validate_quad(target, width, height), target_protection
+                target_used = True
+                line_evidence, boundary_refinement = None, {}
+                if PRINT_EDGE_CONFIRMATION_REQUIRED not in full_reasons:
+                    full_reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
     boundary_supports_preview = bool(boundary_refinement and set(full_reasons) <= _CROP_PREVIEW_REASONS and visible is not None)
     target_width, target_height, aspect, aspect_reasons = _crop_dimensions(
         src_points, width, height, metric=dual_mode, camera_matrix=camera_matrix, print_aspect_ratio=print_aspect_ratio,
@@ -1561,9 +1578,12 @@ def correct_photo_crop(
             metadata["paper_line_refinement"] = line_evidence
         if inspection.rounded_stock:
             metadata["rounded_stock_detected"] = True
-        observed = None if line_evidence and line_evidence["applied"] else _source_visible_outline(
-            page_image, mask, inspection, visible, neighbor_polygons, neighbor_masks or [],
-        )
+        observed = None
+        if target_used:
+            observed = src_points, _PRINT_BOUNDARY_SOURCE
+            metadata["reference_target_print"] = True
+        elif not (line_evidence and line_evidence["applied"]):
+            observed = _source_visible_outline(page_image, mask, inspection, visible, neighbor_polygons, neighbor_masks or [])
         if observed is not None:
             outline, source = observed
             metadata["refined_visible_polygon"] = _vertices_on_page(outline, width, height)

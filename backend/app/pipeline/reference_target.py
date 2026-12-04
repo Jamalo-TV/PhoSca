@@ -28,6 +28,11 @@ def _guide_position(image: np.ndarray) -> tuple[int, float] | None:
     return None
 
 
+def clips_reference_print(candidate: np.ndarray, paper: np.ndarray) -> bool:
+    shared = cv2.intersectConvexConvex(candidate, paper)[0]
+    return bool(shared >= .97 * cv2.contourArea(candidate) and .50 <= shared / cv2.contourArea(paper) < .95)
+
+
 def reference_print_outline(image: np.ndarray, archival_quad: np.ndarray, primary: np.ndarray | None) -> np.ndarray | None:
     """Corroborate an archival detector outline with a closed paper edge separate from the guide."""
     if primary is not None:
@@ -74,8 +79,7 @@ def reference_print_outline(image: np.ndarray, archival_quad: np.ndarray, primar
     if intersection < .95 * union:
         return None
     if primary is not None:
-        shared = cv2.intersectConvexConvex(primary, quad)[0]
-        if shared < .97 * cv2.contourArea(primary) or not .50 <= shared / cv2.contourArea(quad) < .95:
+        if not clips_reference_print(primary, quad):
             return None
         # Separate paper just inside the coarse detector edge belongs to a print on a larger mount.
         inset = primary + .01 * (primary.mean(axis=0) - primary)

@@ -59,3 +59,32 @@ def test_independent_outline_on_reference_target_scan_is_reviewed(monkeypatch):
     assert result.metadata["transformer_inference"]["reference_target_print"]
     result.metadata["validation_profile"] = crop_validation_profile(settings)
     assert not segmentation_matches_crop_profile(settings, result.metadata)
+
+
+def test_reference_outline_only_changes_the_rendered_crop_when_it_clips_paper():
+    from app.pipeline.perspective import correct_photo_crop
+
+    scan = np.full((240, 300, 3), 36, np.uint8)
+    scan[22:218, 35:224] = (208, 218, 229)
+    y, x = np.indices((162, 160))
+    scan[31:193, 50:210] = (60 + 70 * ((x // 4 + y // 7) % 3))[:, :, None]
+
+    def vertices(x1, y1, x2, y2):
+        return [{"x": x / 299, "y": y / 239} for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+
+    outer, inner = vertices(35, 22, 223, 217), vertices(50, 31, 209, 192)
+    def render(polygon, **extra):
+        return correct_photo_crop(scan, {}, {"source": "rf_detr_mask", "polygon": polygon, **extra},
+                                  dual_mode=True, auto_orient=False, protect_regions=False)
+
+    before = render(outer)
+    same = render(outer, reference_target_outline=outer)
+    assert not same.metadata.get("reference_target_print")
+    np.testing.assert_array_equal(same.rectified_untrimmed, before.rectified_untrimmed)
+    assert same.metadata["crop_modes"] == before.metadata["crop_modes"]
+    grown = render(inner, reference_target_outline=outer)
+    assert grown.metadata["reference_target_print"]
+    assert "PRINT_EDGE_CONFIRMATION_REQUIRED" in grown.metadata["crop_modes"]["full_print"]["reason_codes"]
+    assert grown.rectified_untrimmed.shape[:2] == before.rectified_untrimmed.shape[:2]
+    hand = render(inner, source="manual_quad", reference_target_outline=outer)
+    assert not hand.metadata.get("reference_target_print")

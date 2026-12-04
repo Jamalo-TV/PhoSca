@@ -168,7 +168,7 @@ def _supported_source_crop(
             or (mask.get("source") == "rf_detr_mask" and not transformer_verified)
             or variant not in {"original", "source_corrected"}
             or variant_path_from_photo(photo, variant) != correction.get("untrimmed_path")
-            or correction.get("status") != "completed" or correction.get("rounded_stock_detected")
+            or correction.get("status") != "completed" or correction.get("rounded_stock_detected") or correction.get("reference_target_print")
             or (correction.get("protected_regions") or {}).get("passed") is not True):
         return False
     allowed = OPTIONAL_REASONS | {

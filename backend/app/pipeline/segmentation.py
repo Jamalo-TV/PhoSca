@@ -3298,8 +3298,11 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         height, width = image.shape[:2]
         route["inference_time_ms"] = round((perf_counter() - started) * 1000, 2)
         metadata["model_time_ms"] = round((metadata.get("model_time_ms") or 0) + route["inference_time_ms"], 2)
+        reference_outline = None
         if (reference_detection is not None and reference_detection.geometry_valid
                 and not paper_and_edge_rejection_reasons(image, [reference_detection.mask["polygon"]], source_image=image)):
+            reference_outline = reference_detection.mask["polygon"]
+        if reference_outline and not predictions:
             detection = replace(reference_detection, review_reasons=[*reference_detection.review_reasons,
                                                                       "PRINT_EDGE_CONFIRMATION_REQUIRED"])
             route.update(proposals=len(predictions), selected=1, reference_target_print=True)
@@ -3377,6 +3380,9 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         rejected = paper_and_edge_rejection_reasons(image, [d.mask["polygon"] for d in selected], source_image=image)
         removed = {i: reason for i, reason in rejected.items() if selected[i].mask["source"] == "rf_detr_mask"}
         selected = [d for i, d in enumerate(selected) if i not in removed]
+        if reference_outline and len(selected) == 1:
+            item = selected[0]
+            selected[0] = replace(item, mask=item.mask | {"reference_target_outline": reference_outline})
         selected.sort(key=lambda d: (d.bounding_box["y1"], d.bounding_box["x1"]))
         route.update(proposals=len(predictions), selected=len(selected), retained_base_outlines=retained,
                      rejected_paper_or_edge=list(removed.values()))
