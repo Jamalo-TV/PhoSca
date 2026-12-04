@@ -84,12 +84,13 @@ PrintProposal = tuple[float, np.ndarray, np.ndarray]
 
 
 def _colored_surround(image: np.ndarray, parent: np.ndarray) -> bool:
-    """Look for a patch of color outside the leaf that is absent from similarly lit pixels inside."""
+    """Look for different material beside two edges of the possible leaf."""
     small = cv2.resize(image, (128, 128), interpolation=cv2.INTER_AREA)
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.int16)
     scale = 127 / (np.float32(image.shape[1::-1]) - 1)
     mask = np.zeros((128, 128), np.uint8)
-    cv2.fillConvexPoly(mask, np.rint(parent * scale * 16).astype(np.int32), 1, shift=4)
+    corners = parent * scale
+    cv2.fillConvexPoly(mask, np.rint(corners * 16).astype(np.int32), 1, shift=4)
     inside = cv2.erode(mask, np.ones((3, 3), np.uint8)) > 0
     outside = cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0
     luminance = lab[:, :, 0] // 32
@@ -104,7 +105,18 @@ def _colored_surround(image: np.ndarray, parent: np.ndarray) -> bool:
         deviation = np.abs(chroma - median).max(axis=2)
         colorful[outside & (luminance == band) & (deviation >= max(10., scatter + 5))] = 1
     components = cv2.connectedComponentsWithStats(colorful)[2][1:]
-    return bool(np.any(components[:, cv2.CC_STAT_AREA] >= 16))
+    if not np.any(components[:, cv2.CC_STAT_AREA] >= 16):
+        return False
+    # A colored object elsewhere on the desk tells us nothing about what surrounds this print.
+    lengths = np.linalg.norm(corners - np.roll(corners, -1, axis=0), axis=1)
+    reach = max(3, round(.15 * min(lengths)))
+    supported = 0
+    for start, end in zip(corners, np.roll(corners, -1, axis=0), strict=True):
+        strip = np.zeros_like(mask)
+        a, b = np.rint([.88 * start + .12 * end, .12 * start + .88 * end]).astype(int)
+        cv2.line(strip, tuple(a), tuple(b), 1, 2 * reach)
+        supported += np.count_nonzero(colorful & strip) >= 8
+    return bool(supported >= 2)
 
 
 def _overlap(first: np.ndarray, second: np.ndarray, *, containment: bool = False) -> float:
