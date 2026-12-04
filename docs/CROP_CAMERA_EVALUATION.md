@@ -1,20 +1,20 @@
 # Camera capture and paper-edge evaluation
 
-On the supplied album pages, PhoSca finds the exact print count on **68 of 84 pages (81.0%)**. It produces a correct saved JPEG for **72 of 97 outlined prints (74.2%)**, including **31 of 36 (86.1%)** in the eight reported examples. All 21 outlined pages still enter review. These results support a supervised workflow. They fall short of the 99% goal for unattended processing.
+On the supplied album pages, PhoSca finds the exact print count on **68 of 84 pages (81.0%)**. It produces a correct saved JPEG for **76 of 97 outlined prints (78.4%)**, including **35 of 36 (97.2%)** in the eight reported examples. All 21 outlined pages still enter review. These results support a supervised workflow. They fall short of the 99% goal for unattended processing.
 
 ## Customer test
 
-| Outcome | Original v31 | v33 | Camera ensemble v35 | Current branch |
+| Outcome | Original v31 | v33 | Prior branch release | With the paper-edge model |
 | --- | ---: | ---: | ---: | ---: |
 | Exact print count on 84 countable pages | 21 | 61 | 68 | **68** |
 | Correct saved crops on the 15 systematically sampled pages, 69 prints | 32 | 49 | 49 | **49** |
-| Correct saved crops on the eight reported examples, 36 prints | 17 | 28 | 31 | **31** |
-| Correct saved crops on all 21 distinct outlined pages, 97 prints | 42 | 69 | 72 | **72** |
-| Saved crops at 95% overlap on those 21 pages | 35 | 50 | 51 | **51** |
+| Correct saved crops on the eight reported examples, 36 prints | 17 | 28 | 31 | **35** |
+| Correct saved crops on all 21 distinct outlined pages, 97 prints | 42 | 69 | 72 | **76** |
+| Saved crops at 95% overlap on those 21 pages | 35 | 50 | 51 | **58** |
 
-A correct crop overlaps the manually traced outer paper by at least 90% intersection over union. Each label can match only one detection. For v33 and the new ensemble, the evaluator decoded the served JPEG, checked its dimensions and compared its pixels with the original page after applying the recorded perspective transform. The 15-page and eight-page groups overlap. Of 101 source files, 99 were distinct and 84 had unambiguous counts. All 101 original hashes matched before and after evaluation. These scans and their labels were used exclusively for testing. [Previous evaluation and baseline methodology](CROP_V33_EVALUATION.md)
+A correct crop overlaps the manually traced outer paper by at least 90% intersection over union. Each label can match only one detection. From v33 onward, the evaluator decoded the served JPEG, checked its dimensions and compared its pixels with the original page after applying the recorded perspective transform. The 15-page and eight-page groups overlap. Of 101 source files, 99 were distinct and 84 had unambiguous counts. All 101 original hashes matched before and after evaluation. These scans and their labels were used exclusively for testing. [Previous evaluation and baseline methodology](CROP_V33_EVALUATION.md)
 
-Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Of the 93 JPEGs, 72 correctly matched distinct physical prints (77.4%) and 21 failed the match (22.6%). Of the 97 reference prints, 25 lacked a correct JPEG. At 50% overlap, 91 of the 97 prints matched a JPEG. Tightening the requirement to 90% cost 19 matches. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 66 of the 72 correct crops. It requested review on 12 pages where every crop passed 90%, including nine where every crop passed 95%.
+Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Of the 93 JPEGs, 76 correctly matched distinct physical prints (81.7%) and 17 failed the match (18.3%). Of the 97 reference prints, 21 lacked a correct JPEG. At 50% overlap, 91 of the 97 prints matched a JPEG. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 70 of the 76 correct crops. It requested review on 14 pages where every crop passed 90%, including ten where every crop passed 95%.
 
 ## What changed
 
@@ -127,12 +127,35 @@ The 42-page catalog-card challenge mixes 61 separate photographs with 107 cards.
 | Incorrect crops carrying no individual warning | 33 | 10 |
 | Incorrect pages marked ready | 2 of 3 | 1 of 2 |
 
-The production pipeline removed 22 blank forms. It recognized the shared printing on another 44 illustrated cards. The remaining incorrect ready page had no recognized blank form to compare against. A broader classifier trained on 12,108 public examples also identified genuine street-sign and low-light photos as documents. The release uses the source measurements and requires an operator decision for illustrated items with matching printing. Reprocessing all 99 distinct supplied scans at the frozen release reproduced the earlier crop and review scores in the customer test above.
+The production pipeline removed 22 blank forms. It recognized the shared printing on another 44 illustrated cards. The remaining incorrect ready page had no recognized blank form to compare against. A broader classifier trained on 12,108 public examples also identified genuine street-sign and low-light photos as documents. The release uses the source measurements and requires an operator decision for illustrated items with matching printing. At commit `2331e84`, processing all 99 distinct supplied scans yielded 72 of 97 correct crops and six automatically accepted JPEGs.
 
 We also tested 18 actual portfolio scans from the Heinrich Wölfflin collection at the University of Zurich. We selected six covers and twelve art reproductions at evenly spaced positions in the two published file lists. We recorded counts for all 18 and traced eight unambiguous paper boundaries before running PhoSca. The app found one item on each reproduction page and five of the six covers correctly yielded zero. It flagged the extra item on the sixth cover. All eight traced prints produced a saved JPEG with at least 95% physical-paper overlap and matching source pixels. Seven of those eight correct JPEGs still carried a warning. [FoNDUE collection, CC BY 4.0](https://github.com/FoNDUE-HTR/FoNDUE_Wolfflin_Fotosammlung/tree/40e10ceccfba805ba4244d76af1236cf8255bc06) · [Test inputs and reference outlines](../data/evaluation/uzh-portfolio-references.json)
+
+## Second pass on the four paper edges
+
+PhoSca now samples each proposed edge three times from the original scan, at different positions and scales. A small local model estimates where the paper ends along each strip. PhoSca fits a line through those estimates and intersects adjacent lines to recover the corners. It keeps independently measured edges, skips operator edits, and vetoes adjustments that enter a neighboring print or remove a wide strip of pale paper. PhoSca applies the resulting transform to the full-resolution scan for export. The use of a learned local estimate followed by geometric line fitting draws on published line-refinement work. [Pautrat et al., CVPR 2023](https://rpautrat.github.io/deeplsd.html)
+
+The model trained from scratch on 89,447 strips drawn from 1,040 distinct training images. Checkpoint selection used 7,000 strips from 80 separate validation images. The ONNX artifact is 439,437 bytes. Its CPU output differed from the training model by at most 0.000012 strip pixels across 2,400 tested edge locations. [Model and split provenance](../models/print-edge-lines.training.json)
+
+| Public reference prints | Previous JPEGs at 90% / 95% paper overlap | With the edge model |
+| --- | ---: | ---: |
+| Staged camera captures, 197 | 179 / 128 | **187 / 166** |
+| Plastic pockets, 141 | 132 / 106 | **134 / 125** |
+| ScanSplitter robustness holdout, 179 | 176 / 166 | **177 / 172** |
+| First faint-paper set, 64 | 57 / 48 | **57 / 52** |
+| Independent faint-paper set, 75 | 68 / 63 | **68 / 65** |
+| Ten mounted-photo fixtures, 54 | 44 / 36 | **44 / 36** |
+| Genuine prints among catalog cards, 61 | 61 / 58 | **61 / 61** |
+| Wikimedia family album references, 13 | 10 / 6 | **11 / 7** |
+
+The desktop pipeline produced the JPEGs in this table. On 20 further University of Zurich scans chosen by a fixed hash ordering, the previous release matched eight of nine manually traced prints at 90% overlap. The new release matched all nine. Eight met the stricter 95% threshold in both releases. Both counted 18 of the 20 pages correctly. All five covers and fifteen reproductions had count references before either release processed them. [Collection and license](https://github.com/FoNDUE-HTR/FoNDUE_Wolfflin_Fotosammlung/tree/40e10ceccfba805ba4244d76af1236cf8255bc06) · [Reference outlines and source identifiers](../data/evaluation/uzh-paper-lines-references.json)
+
+To clear a customer review automatically, the new path checks that the exposed album backing continues beyond all four edges and that photographic tones fill the interior. It also checks the detector outline, neighboring crops, active model hash and saved JPEG. A catalog card with a printed thumbnail remains a difficult case. On the 42-page mixed-card challenge, one incorrect page still showed as ready.
+
+Two further public tests exposed limits on automatically removing review prompts. A DINOv2-Small classifier fitted on 12,108 public examples and calibrated on 2,604 separate examples identified 42 illustrated catalog cards as photos. It also labeled six genuine photographs of album pages as documents in each of three copy-photo controls. A search that removed known prints from a page and ran the detector again found 33 additional outlines across six public cohorts. None matched a missed reference print at 50% overlap. Both experiments stayed outside the release. [DINOv2 model documentation](https://huggingface.co/facebook/dinov2-small)
 
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
 
-Cropping and review code at commit `2331e84` passed all 427 backend tests and all 14 frontend tests in a clean checkout. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
+The release at `f5baacb` passed all 14 frontend tests. All 431 backend tests passed in a clean checkout at `c5bc89f`, which adds explicit database settings to one test. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
