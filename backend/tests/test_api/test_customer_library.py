@@ -196,3 +196,145 @@ def test_verified_inner_photo_can_be_used_when_only_the_paper_edges_are_uncertai
     assert result["needs_check"] is False
     assert "variant=image_only" in result["image"]
     assert customer_files(photo).primary == path
+
+
+async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precise_variant_gates(client, monkeypatch):
+    import numpy as np
+    from app.config import get_settings
+    from app.database import get_session_factory
+    from app.models import ExtractedPhoto, Page
+    from app.pipeline.segmentation import SegmentationDetection, SegmentationResult
+    from app.services.library import describe_page
+    from app.services.pipeline import process_page_pipeline
+
+    # Wide, untextured page margins soften the page-wide score while the print itself is sharp.
+    page = np.full((400, 600, 3), 75, np.uint8)
+    page[120:281, 190:411] = 235
+    y, x = np.indices((141, 201))
+    pattern = 110 + 30 * ((x // 5 + y // 5) % 2)
+    page[130:271, 200:401] = pattern[:, :, None]
+    original = BytesIO()
+    Image.fromarray(page).save(original, "PNG")
+    quad = [{"x": x / 599, "y": y / 399} for x, y in [(190, 120), (410, 120), (410, 280), (190, 280)]]
+    detection = SegmentationDetection(
+        bounding_box={"x1": 190 / 600, "y1": 120 / 400, "x2": 411 / 600, "y2": 281 / 400},
+        mask={"source": "yolo_seg_mask", "detector_source": "yolo_onnx", "polygon": quad},
+        confidence=.98, aspect_ratio=220 / 160, geometry_valid=True, review_reasons=[],
+    )
+    monkeypatch.setattr("app.services.pipeline.segment_album_page", lambda *a, **kw: SegmentationResult(
+        [detection], {"model_artifact": {"sha256": "1" * 64}},
+    ))
+    monkeypatch.setenv("ENABLE_PADDLE_OCR", "false")
+    monkeypatch.setenv("BLUR_THRESHOLD", "500")
+    get_settings.cache_clear()
+    album = (await client.post("/api/v1/albums", json={"name": "Source", "order_number": "2037"})).json()["id"]
+    upload = await client.post(f"/api/v1/albums/{album}/pages/upload?analyze=false",
+                               files={"files": ("page.png", original.getvalue(), "image/png")})
+    assert upload.status_code == 201, upload.text
+    page_id = UUID(upload.json()["pages"][0]["page_id"])
+    await process_page_pipeline(page_id, get_settings())
+    base = f"/api/v1/library/{album}"
+    result = (await client.get(base)).json()["pages"][0]
+    item, = result["photos"]
+    assert result["state"] == "ready" and not item["needs_check"]
+    assert (await client.get(base + "/export")).status_code == 200
+    assert (await client.get(f"/api/v1/photos/{item['id']}/image?variant=full_print")).status_code == 404
+    assert (await client.get(f"/api/v1/photos/{item['id']}/image?variant=image_only")).status_code == 404
+
+    # Genuine scan softness is an advisory when the outlines have independent support.
+    monkeypatch.setenv("BLUR_THRESHOLD", "100000")
+    get_settings.cache_clear()
+    soft = (await client.get(base)).json()["pages"][0]
+    assert soft["state"] == "ready" and "unscharf" in soft["quality_note"]
+    assert (await client.get(base + "/export")).status_code == 200
+    monkeypatch.setenv("BLUR_THRESHOLD", "500")
+    get_settings.cache_clear()
+
+    # A later contradictory detection invalidates the old decision, even with identical image bytes.
+    async with get_session_factory()() as session:
+        photo = await session.get(ExtractedPhoto, UUID(item["id"]))
+        metadata = dict(photo.enhancement_applied)
+        assert metadata["correction"]["source_blur_score"] >= get_settings().blur_threshold
+        stored_page = await session.get(Page, page_id)
+        steps = stored_page.processing_metadata["steps"]
+        original_metadata = stored_page.processing_metadata
+        stored_page.processing_metadata = {**original_metadata, "steps": {**steps, "segmentation": {
+            **steps["segmentation"], "dense_tile_inference": {"tiles": 9},
+        }}}
+        assert describe_page(stored_page, [photo], get_settings())["state"] == "check"
+        stored_page.processing_metadata = original_metadata
+        metadata["review_reasons"] = [*metadata["review_reasons"], "POSSIBLE_CONTENT_CUTOFF"]
+        photo.enhancement_applied = metadata
+        await session.commit()
+    changed = (await client.get(base)).json()["pages"][0]
+    assert changed["state"] == "check" and changed["photos"][0]["needs_check"]
+    assert (await client.get(base + "/export")).status_code == 409
+    assert (await client.post(f"{base}/pages/{page_id}/check", json={"revision": result["revision"]})).status_code == 409
+
+
+def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_path):
+    import cv2
+    import numpy as np
+    from app.config import get_settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.services.library import _supported_source_crop
+
+    outline = [{"x": x, "y": y} for x, y in [(0.1, 0.2), (0.8, 0.2), (0.8, 0.7), (0.1, 0.7)]]
+    sides = {name: {"support": .9, "corner_support": .9} for name in ("top", "right", "bottom", "left")}
+    sides["top"]["corner_support"] = .1
+    path = str(tmp_path / "crop.jpg")
+    full = {"status": "review_needed", "reason_codes": ["PRINT_CORNERS_UNCERTAIN"], "warp_quad": outline,
+            "shape": {"width": 400, "height": 270}}
+    metadata = {"correction": {"status": "completed", "untrimmed_path": path, "crop_modes": {"full_print": full},
+                               "boundary_refinement": sides, "protected_regions": {"passed": True}}}
+    photo = ExtractedPhoto(storage_path=path, geometry_valid=True, status=PhotoStatus.review_needed,
+                           segmentation_confidence=.99, segmentation_mask={"polygon": outline, "source": "yolo_seg_mask"},
+                           enhancement_applied=metadata)
+    # A small real photographed scene surrounded by mostly blank paper still qualifies.
+    sheet = cv2.imread("data/golden_fixtures/page_04.jpg")
+    vertices = np.float32(Path("data/golden_fixtures/labels/page_04.txt").read_text().splitlines()[0].split()[1:]).reshape(-1, 2)
+    x, y, w, h = cv2.boundingRect(vertices * np.float32(np.array(sheet.shape[1::-1]) - 1))
+    scene = sheet[y + h // 6:y + 5 * h // 6, x + w // 6:x + 5 * w // 6]
+    paper = np.full((270, 400, 3), 217, np.uint8)
+    paper[108:162, 160:240] = cv2.resize(scene, (80, 54))
+    assert cv2.imwrite(path, paper)
+    for key in ("mirrored_print_polygon", "corroborated_print_polygon"):
+        photo.segmentation_mask[key] = [{**p, "x": p["x"] + .1} for p in outline]
+        assert not _supported_source_crop(photo, get_settings())
+        photo.segmentation_mask[key] = outline
+        assert _supported_source_crop(photo, get_settings())
+        full["reason_codes"].append("PRINT_POSSIBLY_OCCLUDED")
+        assert not _supported_source_crop(photo, get_settings())
+        full["reason_codes"].pop()
+        del photo.segmentation_mask[key]
+
+    # Replicate a confidently outlined caption including its real, sharp stock boundary.
+    paper[:] = 217
+    for y, caption in [(100, "Summer holidays"), (155, "July 1957")]:
+        cv2.putText(paper, caption, (48, y), cv2.FONT_HERSHEY_SIMPLEX, .9, (45, 45, 45), 2, cv2.LINE_AA)
+    assert cv2.imwrite(path, paper)
+    photo.segmentation_mask["corroborated_print_polygon"] = outline
+    assert not _supported_source_crop(photo, get_settings())
+    assert cv2.imwrite(path, cv2.rotate(paper, cv2.ROTATE_90_COUNTERCLOCKWISE))
+    full["shape"] = {"width": 270, "height": 400}
+    assert not _supported_source_crop(photo, get_settings())
+    full["shape"] = {"width": 400, "height": 270}
+    assert cv2.imwrite(path, paper)
+    del photo.segmentation_mask["corroborated_print_polygon"]
+
+    route = {"base_sha256": "a" * 64, "model_sha256": "b" * 64}
+    photo.segmentation_mask.update(layout_consensus_polygon=outline, layout_consensus_models={
+        "base_sha256": route["base_sha256"], "layout_sha256": route["model_sha256"],
+    })
+    assert not _supported_source_crop(photo, get_settings(), route)
+    assert cv2.imwrite(path, cv2.resize(scene, (400, 270)))
+    assert _supported_source_crop(photo, get_settings(), route)
+    assert not _supported_source_crop(photo, get_settings(), route | {"model_sha256": "c" * 64})
+    for side in sides.values():
+        side["exterior_stock_band"] = True
+    assert not _supported_source_crop(photo, get_settings(), route)
+    for side in sides.values():
+        side["observed_rim_lab"] = [217, 128, 128]
+    assert _supported_source_crop(photo, get_settings(), route)
+    full["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
+    assert not _supported_source_crop(photo, get_settings(), route)

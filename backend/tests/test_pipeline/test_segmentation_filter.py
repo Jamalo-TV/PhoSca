@@ -33,6 +33,16 @@ def test_retains_uniform_neutral_subject_when_paper_color_is_ambiguous():
     assert paper_and_edge_rejection_reasons(page, [_rectangle(0.15, 0.15, 0.55, 0.55)]) == {}
 
 
+def test_dark_backing_requires_a_print_peer_and_preserves_sparse_subject():
+    page = np.full((300, 500, 3), 50, dtype=np.uint8)
+    page[75:225, 300:451] = 173
+    proposals = [_rectangle(.10, .25, .40, .75), _rectangle(.60, .25, .90, .75)]
+    assert paper_and_edge_rejection_reasons(page, proposals[:1], source_image=page) == {}
+    assert paper_and_edge_rejection_reasons(page, proposals, source_image=page) == {0: "paper_colored_region"}
+    cv2.circle(page, (130, 125), 4, (89, 87, 86), -1)
+    assert paper_and_edge_rejection_reasons(page, proposals, source_image=page) == {}
+
+
 def test_shallow_native_strip_rounds_to_valid_gradient_samples():
     page = np.full((320, 625, 3), 190, dtype=np.uint8)
     page[:7] = 95
@@ -102,3 +112,29 @@ def test_rejects_empty_ink_rectangle_and_retains_faint_or_sparse_prints():
     # The source still contains the texture and stock transitions that preparation can change.
     prepared = np.full_like(page, 195)
     assert paper_and_edge_rejection_reasons(prepared, polygons, source_image=page) == {0: "empty_drawn_frame"}
+
+
+def test_offset_duplicate_uses_exposed_material_to_distinguish_stacked_prints():
+    from app.pipeline.segmentation import SegmentationDetection, SegmentationResult, refine_album_page_result
+
+    page = np.full((300, 500, 3), (51, 48, 49), np.uint8)
+    good = _rectangle(.32, .30, .67, .77)
+    offset = _rectangle(.20, .18, .59, .69)
+    def detection(points, score):
+        box = dict(x1=points[0]["x"], y1=points[0]["y"], x2=points[2]["x"], y2=points[2]["y"])
+        return SegmentationDetection(box, {"polygon": points, "source": "yolo_seg_mask",
+            "boundary_evidence": {"score": score, "border_contrast": score, "edge_support": score}},
+            .83, 1.25, True, [])
+
+    first, second = detection(offset, .36), detection(good, .9)
+    candidates = SegmentationResult([first, second], {})
+    photo = np.random.default_rng(7).integers(81, 202, (142, 176, 3), dtype=np.uint8)
+    for genuine in (False, True):
+        if genuine:
+            # The almost blank exposed back print has its own faint but continuous rim.
+            cv2.rectangle(page, (100, 54), (294, 206), (67, 66, 65), 2)
+        page[90:232, 160:336] = photo
+        result = refine_album_page_result(page, candidates, source_image=page)
+        assert result.detections == ([first, second] if genuine else [second])
+        if not genuine:
+            assert result.metadata["page_proposal_rejections"] == {0: "overlapping_capture_backing"}

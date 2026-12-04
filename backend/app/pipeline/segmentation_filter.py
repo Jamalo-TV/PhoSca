@@ -156,6 +156,7 @@ def _local_paper_evidence(preview: np.ndarray, quad: np.ndarray, interior: np.nd
         return True, False
     strong_steps = 0
     continuous = []
+    dark_backing = []
     for start, end in zip(quad, np.roll(quad, -1, axis=0), strict=True):
         band = _edge_band(preview, start, end, [-14, -9, -4, 4, 7])
         if band is None:
@@ -164,9 +165,11 @@ def _local_paper_evidence(preview: np.ndarray, quad: np.ndarray, interior: np.nd
         step = np.median(np.linalg.norm(np.median(apron, axis=1) - np.median(band[:, 3:], axis=1), axis=1))
         strong_steps += step > 32
         backing = np.median(apron, axis=(0, 1))
-        if (step < 4.5 and backing[0] >= 175 and np.linalg.norm(backing[1:] - 128) <= 24
-                and np.percentile(np.linalg.norm(apron - backing, axis=2), 85) <= 8):
-            continuous.append(backing)
+        if step < 4.5 and np.percentile(np.linalg.norm(apron - backing, axis=2), 85) <= 8:
+            if backing[0] >= 175 and np.linalg.norm(backing[1:] - 128) <= 24:
+                continuous.append(backing)
+            elif backing[0] <= 100:
+                dark_backing.append(backing)
     if strong_steps >= 2 or light - dark > 30:
         return strong_steps >= 2, False
     for first, second in combinations(continuous, 2):
@@ -174,6 +177,13 @@ def _local_paper_evidence(preview: np.ndarray, quad: np.ndarray, interior: np.nd
             backing = (first + second) * .5
             if np.mean(np.linalg.norm(interior - backing, axis=1) <= 12) >= .82:
                 return False, True
+    if len(dark_backing) >= 3 and not strong_steps:
+        paper = np.median(dark_backing, axis=0)
+        distance = np.linalg.norm(interior - paper, axis=1)
+        if (np.max(np.linalg.norm(dark_backing - paper, axis=1)) <= 8
+                and np.linalg.norm(np.median(interior, axis=0) - paper) <= 2.5
+                and np.percentile(distance, 99) <= 10 and distance.max() <= 20):
+            return False, True
     return False, False
 
 
@@ -361,6 +371,56 @@ def paper_around_nested_print(image: np.ndarray, parent: np.ndarray, child: np.n
     dark, median, light = np.percentile(lab[:, 0], (10, 50, 90))
     chroma_distance = np.abs(lab[:, 1:] - np.median(lab[:, 1:], axis=0))
     return bool(median >= 155 and light - dark <= 35 and np.percentile(chroma_distance, 90) <= 12)
+
+
+def only_backing_outside_print(image: np.ndarray, proposal: np.ndarray, *prints: np.ndarray) -> bool:
+    """Test for material of the proposal's own after masking independently verified prints."""
+    height, width = image.shape[:2]
+    extent = np.float32([width - 1, height - 1])
+    own = proposal * extent
+    short = np.ptp(own, axis=0).min()
+    if short < 24:
+        return False
+    pad = max(6, round(short * .08))
+    lo = np.maximum(0, np.floor(own.min(axis=0)).astype(int) - pad)
+    hi = np.minimum([width, height], np.ceil(own.max(axis=0)).astype(int) + pad + 1)
+    region = image[lo[1]:hi[1], lo[0]:hi[0]]
+    if min(region.shape[:2]) < 2:
+        return False
+    scale = min(1., 256 / max(region.shape[:2]))
+    if scale < 1.:
+        region = cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+    def raster(points: np.ndarray) -> np.ndarray:
+        projected = np.rint((points - lo + .5) * scale - .5).astype(np.int32)
+        return cv2.fillPoly(np.zeros(region.shape[:2], np.uint8), [projected], 1)
+
+    mask = raster(own)
+    peer = np.zeros_like(mask)
+    for polygon in prints:
+        peer |= raster(polygon * extent)
+    if np.count_nonzero(mask & peer) < .12 * mask.sum():
+        return False
+    radius = max(2, round(pad * scale * .55))
+    collar = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    exposed = cv2.dilate(peer, collar) == 0
+    inner = cv2.erode(mask, collar, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    outer = cv2.dilate(mask, collar)
+    core = exposed & (inner != 0)
+    surround = exposed & (outer > mask)
+    edge = exposed & (outer > inner)
+    min_core = max(48, .12 * mask.sum()) if len(prints) == 1 else 48
+    if core.sum() < min_core or surround.sum() < 48 or (edge & (mask > inner)).sum() < 32:
+        return False
+    lab = cv2.cvtColor(region, cv2.COLOR_BGR2LAB).astype(np.float32)
+    paper = np.median(lab[surround], axis=0)
+    delta = np.linalg.norm(lab - paper, axis=2)
+    spread = np.percentile(delta[surround], 85)
+    if spread > 10 or np.linalg.norm(np.median(lab[core], axis=0) - paper) > 2.5:
+        return False
+    # Preserve a second physical print if its exposed face or rim differs from the backing.
+    tolerance = max(7., spread + 5.)
+    return bool(np.mean(delta[core] > tolerance) < .015 and np.mean(delta[edge] > tolerance) < .045)
 
 
 def refine_visible_paper_rim(

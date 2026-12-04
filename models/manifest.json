@@ -9,7 +9,15 @@
         "height": 1024
       },
       "training_run": "development_visual_screen_warm_finetune",
-      "training_data": "Legacy labels and visually screened approximate development drafts only"
+      "training_data": "Legacy labels and visually screened approximate development drafts only",
+      "layout_refiner": "album-layout-v32.onnx"
+    },
+    "album-layout-v32.onnx": {
+      "sha256": "72814a66195f3925c171197abc7a7d895c5e3cc1f25304c5f1abe82d14ed7ad9",
+      "license": "AGPL-3.0-only (Ultralytics YOLO11 pretrained weights; fine-tuned PhoSca derivative)",
+      "input": { "layout": "NCHW", "width": 1024, "height": 1024 },
+      "training_run": "photo_layout_refiner_v32",
+      "training_data": "75 existing training pages and 120 generated layouts from prints on those training pages"
     },
     "mixed-legacy-512.onnx": {
       "sha256": "1e95a1a90ff897df7099ff80675186ec1d8145f7bb07559fe918b3dd3a6db748",

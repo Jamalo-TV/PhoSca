@@ -756,7 +756,7 @@ async def test_full_synthetic_page_pipeline(client, monkeypatch) -> None:
         await session.commit()
         page_id = page.id
 
-    load_image = pipeline.load_image
+    load_image = pipeline.load_image_with_metadata
     original_decodes = []
 
     def count_page_decode(source, **kwargs):
@@ -764,7 +764,8 @@ async def test_full_synthetic_page_pipeline(client, monkeypatch) -> None:
             original_decodes.append(source)
         return load_image(source, **kwargs)
 
-    monkeypatch.setattr(pipeline, "load_image", count_page_decode)
+    monkeypatch.setattr(pipeline, "load_image_with_metadata", count_page_decode)
+    monkeypatch.setattr("app.pipeline.image_ops.load_image_with_metadata", count_page_decode)
     result = await process_page_pipeline(page_id, settings)
     replay = await process_page_pipeline(page_id, settings)
 

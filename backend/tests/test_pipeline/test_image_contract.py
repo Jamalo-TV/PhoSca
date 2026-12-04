@@ -71,6 +71,21 @@ def test_camera_jpeg_gain_map_does_not_count_as_a_second_page() -> None:
 
     assert inspected["frame_policy"] == metadata["frame_policy"]
     assert decoded.shape == (1920, 2560, 3)
+    assert metadata["equivalent_focal_mm"] == 24
+
+
+@pytest.mark.parametrize(("focal", "zoom", "expected"), [(35, 1, 35), (35, 2, None), (0, 1, None)])
+def test_only_valid_unzoomed_camera_tags_constrain_source_crop_aspect(tmp_path, focal, zoom, expected):
+    import piexif
+    from app.pipeline.image_ops import load_image_with_metadata
+
+    path = tmp_path / "capture.jpg"
+    tags = {"0th": {piexif.ImageIFD.Orientation: 6}, "Exif": {
+        piexif.ExifIFD.FocalLengthIn35mmFilm: focal, piexif.ExifIFD.DigitalZoomRatio: (zoom, 1),
+    }}
+    Image.new("RGB", (80, 100)).save(path, exif=piexif.dump(tags))
+    image, decoded = load_image_with_metadata(path)
+    assert image.shape[:2] == (80, 100) and decoded["equivalent_focal_mm"] == expected
 
 
 def test_crop_calibration_requires_original_bytes_and_decoded_dimensions(tmp_path) -> None:

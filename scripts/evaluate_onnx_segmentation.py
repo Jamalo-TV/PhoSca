@@ -766,9 +766,10 @@ def main() -> None:
         paths = (args.dataset_manifest, args.apply_reference_review, args.reviewed_manifest, args.output)
         if len({path.resolve() for path in paths}) != len(paths):
             parser.error("Review input manifest, receipt, reviewed manifest and report need separate paths")
+    settings = _runtime_settings(args)
+    args.model = settings.yolo_model_path
     if not args.check_references and not args.geometry_only and not args.model.is_file():
         raise SystemExit(f"ONNX model missing: {args.model}")
-    settings = _runtime_settings(args)
     from app.evaluation.cropping import evaluate_cropping_dataset, evaluate_page_crops, is_locked_album_manifest
     from app.pipeline.confidence import CALIBRATION_INPUT_SCHEMA, calibrate_confidence
     from app.pipeline.crop_validation import (

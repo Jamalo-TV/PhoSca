@@ -37,6 +37,35 @@ def _detection(
     )
 
 
+def test_mirrored_inference_needs_four_visible_edges_and_an_isolated_instance() -> None:
+    from app.config import Settings
+    from app.pipeline.segmentation import _check_mirrored_view, _letterbox_image
+
+    page = np.full((251, 401, 3), 45, np.uint8)
+    page[50:151, 40:121] = 195
+    page[75:176, 240:361] = 171
+    def box_detection(left, top, right, bottom):
+        return _detection(dict(x1=left, y1=top, x2=right, y2=bottom), .92, family="model")
+
+    known = box_detection(.10, .20, .30, .60)
+    repeat = box_detection(.70, .20, .90, .60)
+    missing = box_detection(.10, .30, .40, .70)
+    backing = box_detection(.45, .04, .60, .24)
+    cross = box_detection(.08, .27, .37, .68)
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+    recovered, confirmed = _check_mirrored_view(page, [known], [repeat, missing, backing, cross], settings)
+    assert len(recovered) == 2 and confirmed == 1
+    assert "mirrored_print_polygon" in recovered[0].mask
+    assert recovered[1].mask["detector_source"] == "yolo_onnx_mirrored"
+    assert recovered[1].bounding_box["x1"] == pytest.approx(.60, abs=.005)
+    ambiguous, confirmed = _check_mirrored_view(page, [known, known], [repeat], settings)
+    assert confirmed == 0 and ambiguous == [known, known]
+    # Flipping before padding matters when the padding width is odd.
+    a, _ = _letterbox_image(page, 105, 60, mirrored=True)
+    b, _ = _letterbox_image(page[:, ::-1], 105, 60)
+    np.testing.assert_allclose(a, b, atol=1)
+
+
 def test_dense_tile_mapping_preserves_capture_edges_and_rejects_internal_edges() -> None:
     from app.pipeline.segmentation import _tile_detections_on_page
 
@@ -84,6 +113,101 @@ def test_small_weak_proposal_does_not_trigger_classical_with_a_supported_print()
     ghost = _detection({"x1": .7, "y1": .7, "x2": .8, "y2": .8}, .30, family="model")
     assert _model_set_risk_reasons([print_, ghost], settings, {0: {"score": .78}, 1: {"score": .19}}) == []
     assert _model_set_risk_reasons([ghost], settings, {0: {"score": .19}})
+
+
+def test_layout_retry_uses_source_evidence_and_binds_the_selected_model(tmp_path, monkeypatch) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from app.config import Settings
+    from app.pipeline import segmentation as seg
+    from app.pipeline.crop_validation import detector_calibration_profile
+    from app.pipeline.model_registry import sha256
+
+    base = tmp_path / "base.onnx"
+    base.write_bytes(b"base detector")
+    layout = tmp_path / "layout.onnx"
+    layout.write_bytes(b"layout detector")
+    manifest = tmp_path / "manifest.json"
+    records = {p.name: {"sha256": sha256(p), "license": "test"} for p in (base, layout)}
+    records[base.name]["layout_refiner"] = layout.name
+    manifest.write_text(json.dumps({"models": records}))
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost:6379/0",
+                        YOLO_MODEL_PATH=base, MODEL_MANIFEST_PATH=manifest, REQUIRE_REGISTERED_MODELS=True,
+                        ENABLE_PRECISE_PHOTO_CROPS=True, ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=True)
+    page = np.full((251, 401, 3), 45, np.uint8)
+    page[50:151, 40:121] = 195
+    page[75:176, 240:361] = 171
+    first = _detection({"x1": .1, "y1": .2, "x2": .30, "y2": .60}, .94, family="model")
+    second = _detection({"x1": .6, "y1": .3, "x2": .90, "y2": .70}, .95, family="model")
+    ghost = _detection({"x1": .4, "y1": .15, "x2": .55, "y2": .55}, .3, family="model")
+    proposals = {base: [first, ghost], layout: [first, second]}
+    calls = []
+
+    def load(path, artifact, _settings):
+        def infer(frame, *, mirrored=False):
+            calls.append((path, mirrored))
+            transform = seg._build_letterbox_transform(*frame.shape[1::-1], 400, 400)
+            return ([] if mirrored else proposals[path]), transform, []
+        return SimpleNamespace(get_providers=lambda: ["test"]), 400, 400, infer
+
+    monkeypatch.setattr(seg, "_onnx_detector", load)
+    result = seg.segment_album_page(page, settings, source_image=page, protected_regions=[])
+    assert (layout, True) in calls and (base, True) not in calls
+    assert result.metadata["layout_inference"]["selected"]
+    assert result.metadata["model_artifact"]["sha256"] == sha256(layout)
+    confirmed = [d.mask for d in result.detections if d.mask.get("layout_consensus_polygon")]
+    assert len(confirmed) == 1 and confirmed[0]["layout_consensus_polygon"] == first.mask["polygon"]
+    assert confirmed[0]["layout_consensus_models"] == {"base_sha256": sha256(base), "layout_sha256": sha256(layout)}
+    calibration = detector_calibration_profile(settings, segmentation=result.metadata)
+    assert calibration == detector_calibration_profile(settings)
+    assert calibration["model_sha256"] == sha256(base)
+    assert calibration["layout_inference"]["model_sha256"] == sha256(layout)
+    tampered = {**result.metadata, "model_artifact": {"sha256": sha256(base)}}
+    assert detector_calibration_profile(settings, segmentation=tampered) is None
+
+    # Keep a trusted ordinary page on the base detector and preserve base output if its retry fails.
+    calls.clear()
+    proposals[base] = [first]
+    trusted = seg._segment_album_page(page, settings, page)
+    assert layout not in [path for path, _ in calls]
+    assert trusted.metadata["model_artifact"]["sha256"] == sha256(base)
+    proposals[base] = [first, ghost]
+    def broken_consensus(*_):
+        raise ValueError("invalid model consensus")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(seg, "_record_layout_consensus", broken_consensus)
+        fallback = seg._segment_album_page(page, settings, page)
+        assert fallback.detections and fallback.metadata["model_artifact"]["id"] == base.name
+        assert fallback.metadata["layout_inference"]["error"] == "invalid model consensus"
+        assert not fallback.metadata["layout_inference"]["selected"]
+    with monkeypatch.context() as patch:
+        patch.setattr(seg, "_unresolved_layout_rim", lambda *_: True)
+        veto = seg._segment_album_page(page, settings, page)
+        assert veto.metadata["model_artifact"]["id"] == base.name
+        assert veto.metadata["layout_inference"]["native_rim_veto"] and not veto.metadata["layout_inference"]["selected"]
+    layout.write_bytes(b"corrupt refiner")
+    fallback = seg._segment_album_page(page, settings, page)
+    assert fallback.detections and fallback.metadata["model_artifact"]["id"] == base.name
+    assert "hash mismatch" in fallback.metadata["layout_inference"]["error"]
+
+
+def test_layout_consensus_requires_two_isolated_high_confidence_semantic_masks() -> None:
+    from dataclasses import replace
+    from app.pipeline.segmentation import _record_layout_consensus
+
+    first = _detection({"x1": .1, "y1": .1, "x2": .4, "y2": .4}, .92, family="model")
+    peer = _detection({"x1": .101, "y1": .101, "x2": .4, "y2": .399}, .94, family="model")
+    neighbor = _detection({"x1": .39, "y1": .1, "x2": .41, "y2": .3}, .7, family="model")
+    classical = _detection(first.bounding_box, .99, family="classical")
+    for selected, other in (([first], [peer]), ([peer], [first])):
+        checked, = _record_layout_consensus(selected, other, .7, "a" * 64, "b" * 64)
+        assert checked.mask["layout_consensus_polygon"] == other[0].mask["polygon"]
+    for selected, other in (([first, neighbor], [peer]), ([first], [peer, neighbor]),
+                            ([first], [classical]), ([replace(first, confidence=.6)], [peer])):
+        assert all("layout_consensus_polygon" not in item.mask for item in
+                   _record_layout_consensus(selected, other, .7, "a" * 64, "b" * 64))
 
 
 def test_capture_backing_veto_keeps_a_clipped_print_with_a_visible_seam() -> None:
@@ -236,7 +360,8 @@ def test_separate_contrast_prints_replace_weak_container_and_inner_motif(monkeyp
     assert result.metadata["contrast_components"]["replaced"] == 1
 
 
-def test_separate_contrast_pass_preserves_an_observed_collage_outline() -> None:
+@pytest.mark.parametrize("boundary_score", [.48, .82])
+def test_separate_contrast_pass_preserves_an_observed_collage_outline(boundary_score) -> None:
     from app.config import Settings
     from app.evaluation.crop_fixtures import synthetic_crop_pages
     from app.pipeline import segmentation
@@ -248,7 +373,7 @@ def test_separate_contrast_pass_preserves_an_observed_collage_outline() -> None:
     parent = _detection({"x1": margin / (width - 1), "y1": margin / (height - 1),
                          "x2": (width - margin - 1) / (width - 1), "y2": (height - margin - 1) / (height - 1)},
                         .76, family="model")
-    parent.mask["boundary_evidence"] = {"score": .48}
+    parent.mask["boundary_evidence"] = {"score": boundary_score}
     baseline = segmentation.SegmentationResult([parent], {})
     settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost:6379/0")
     assert len(segmentation._find_separated_contrast_prints(page, settings)) >= 2
@@ -271,6 +396,74 @@ def test_separate_contrast_pass_filters_hollow_frames_and_plain_labels() -> None
     settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost:6379/0")
 
     assert _find_separated_contrast_prints(page, settings) == []
+
+
+def test_single_confident_enclosure_is_split_on_independent_print_rims(monkeypatch) -> None:
+    from app.config import Settings
+    from app.evaluation.crop_fixtures import _photograph
+    from app.pipeline import segmentation
+    from app.pipeline.geometry import normalized_vertices_to_pixels
+
+    page = np.full((560, 840, 3), 161, np.uint8)
+    page[38:527, 33:812] = 49
+    y, x = np.indices((360, 300))
+    stock = ((x >= 2 + 2 * np.cos(y * .31)) & (299 - x >= 2 + 2 * np.cos(y * .31))
+             & (y >= 2 + 2 * np.cos(x * .31)) & (359 - y >= 2 + 2 * np.cos(x * .31)))
+    truth = []
+    for left in (78, 459):
+        expected = np.zeros(page.shape[:2], np.uint8)
+        expected[96:456, left:left + 300] = stock
+        truth.append(expected)
+        page[expected > 0] = 231
+        page[111:441, left + 15:left + 285] = _photograph(330, 270, np.random.default_rng(left), white=False)
+
+    parent = _detection({"x1": .093, "y1": .173, "x2": .902, "y2": .812}, .94, family="model")
+    parent.mask["boundary_evidence"] = {"score": .82}
+    monkeypatch.setattr(segmentation, "_segment_album_page", lambda *_: segmentation.SegmentationResult([parent], {}))
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost:6379/0",
+                        ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=True, ENABLE_PRECISE_PHOTO_CROPS=True)
+    result = segmentation.segment_album_page(page, settings, source_image=page, protected_regions=[])
+
+    assert len(result.detections) == 2
+    for print_, expected in zip(sorted(result.detections, key=lambda p: p.bounding_box["x1"]), truth, strict=True):
+        polygon = normalized_vertices_to_pixels(segmentation._detection_polygon(print_), 840, 560)
+        actual = cv2.fillPoly(np.zeros_like(expected), [np.rint(polygon).astype(np.int32)], 1)
+        assert np.sum(actual & expected) / np.sum(actual | expected) > .99
+
+
+def test_source_components_distinguish_borderless_prints_from_empty_sleeves_and_text() -> None:
+    from app.config import Settings
+    from app.evaluation.crop_fixtures import _photograph
+    from app.pipeline import segmentation
+
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost:6379/0")
+    page = np.full((650, 820, 3), 199, np.uint8)
+    # Four pockets, two faded borderless photographs, a caption slip, and one empty pocket.
+    for top in (39, 345):
+        for left in (37, 438):
+            cv2.rectangle(page, (left, top), (left + 341, top + 241), (149, 149, 149), 2)
+    for left in (69, 470):
+        photo = _photograph(180, 280, np.random.default_rng(left), white=False)
+        page[70:250, left:left + 280] = cv2.addWeighted(photo, .61, np.full_like(photo, 173), .39, 0)
+    page[399:514, 485:735] = 230
+    cv2.putText(page, "Memories", (509, 456), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, .9, (75, 75, 75), 1)
+
+    found = segmentation._find_separated_contrast_prints(page, settings)
+    assert len(found) == 2
+    for item, left in zip(sorted(found, key=lambda d: d.bounding_box["x1"]), (69, 470), strict=True):
+        assert item.bounding_box == pytest.approx({"x1": left / 820, "y1": 70 / 650,
+                                                   "x2": (left + 280) / 820, "y2": 250 / 650}, abs=.003)
+
+    # A unique model agreement records the independent boundary even on a one-print page.
+    page[70:250, 470:750] = 199
+    proposal = _detection({"x1": .086, "y1": .111, "x2": .421, "y2": .38}, .96, family="model")
+    initial = segmentation.SegmentationResult([proposal], {})
+    out = segmentation._recover_separated_contrast_prints(page, initial, settings)
+    assert out.detections[0].mask["corroborated_print_polygon"] != proposal.mask["polygon"]
+    duplicate = segmentation.SegmentationResult([proposal, proposal], {})
+    assert segmentation._recover_separated_contrast_prints(page, duplicate, settings) is duplicate
+    classical = segmentation.SegmentationResult([found[0]], {})
+    assert segmentation._recover_separated_contrast_prints(page, classical, settings) is classical
 
 
 def test_quad_ordering_keeps_all_vertices_for_exact_diamond() -> None:

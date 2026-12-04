@@ -426,6 +426,31 @@ def _estimated_aspect(points: np.ndarray, center: tuple[float, float], side: int
     return _orthogonal_aspect(homography, camera)
 
 
+def _projected_ratio_error_bound(
+    points: np.ndarray, width: int, height: int, ratio: float, equivalent_focal_mm: float | None,
+) -> float:
+    """Bound projected aspect error across the camera range used by the pinhole estimate."""
+    h = cv2.getPerspectiveTransform(_UNIT_QUAD, points)[:, :2]
+    size = np.array([width, height])[:, None]
+    offsets = np.abs(h[:2] - .5 * (size - 1) * h[2])
+    # Allow the principal point to move anywhere in the same central 5% window.
+    shift = .025 * size * np.abs(h[2])
+    minimum = np.maximum(0.0, offsets - shift)
+    maximum = offsets + shift
+    worst = 1.0
+    # At a fixed principal point the squared aspect is fractional-linear in focal length squared.
+    focal_range = (.35 * max(width, height), 4 * max(width, height))
+    if equivalent_focal_mm is not None and 12 <= equivalent_focal_mm <= 150:
+        # EXIF focal length is nominal; allow a 25% tolerance for crop and lens variation.
+        nominal = equivalent_focal_mm * np.hypot(width, height) / np.hypot(36, 24)
+        focal_range = (.75 * nominal, 1.25 * nominal)
+    for focal in focal_range:
+        depth = (focal * h[2]) ** 2
+        lower, upper = [np.sqrt((axes ** 2).sum(axis=0) + depth) for axes in (minimum, maximum)]
+        worst = max(worst, upper[0] / max(lower[1] * ratio, 1e-12), upper[1] * ratio / max(lower[0], 1e-12))
+    return float(worst - 1)
+
+
 def page_plane_from_prints(
     image: np.ndarray, camera: np.ndarray | None, masks: list[dict], *,
     measured_references: list[MeasuredPrintReference] | None = None,
@@ -477,7 +502,7 @@ def page_plane_from_prints(
 def _crop_dimensions(
     points: np.ndarray, width: int, height: int, *, metric: bool,
     camera_matrix: np.ndarray | None, print_aspect_ratio: float | None,
-    page_plane: PrintPagePlane | None = None,
+    page_plane: PrintPagePlane | None = None, equivalent_focal_mm: float | None = None,
 ) -> tuple[int, int, dict, list[str]]:
     top, right, bottom, left = np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1)
     target_width = round(float(max(top, bottom))) + 1
@@ -537,6 +562,10 @@ def _crop_dimensions(
         scale = max((target_width - offset) / aspect, target_height - offset)
         target_width, target_height = round(scale * aspect) + offset, round(scale) + offset
     details = {"method": method, "estimated_ratio": aspect}
+    if reasons == ["PRINT_ASPECT_UNCERTAIN"]:
+        details["projected_ratio_error_bound"] = _projected_ratio_error_bound(
+            points, width, height, (target_width - 1) / (target_height - 1), equivalent_focal_mm,
+        )
     if plane_evidence is not None:
         details["page_plane"] = plane_evidence
     return target_width, target_height, details, reasons
@@ -1321,6 +1350,7 @@ def correct_photo_crop(
     dual_mode: bool = False,
     enable_classical_retry: bool = False,
     camera_matrix: np.ndarray | None = None,
+    equivalent_focal_mm: float | None = None,
     page_plane: PrintPagePlane | None = None,
     print_aspect_ratio: float | None = None,
     measured_page_references: list[MeasuredPrintReference] | None = None,
@@ -1365,6 +1395,7 @@ def correct_photo_crop(
     target_width, target_height, aspect, aspect_reasons = _crop_dimensions(
         src_points, width, height, metric=dual_mode, camera_matrix=camera_matrix, print_aspect_ratio=print_aspect_ratio,
         page_plane=page_plane if boundary_supports_preview else None,
+        equivalent_focal_mm=equivalent_focal_mm,
     )
     if (set(full_reasons) <= _CROP_PREVIEW_REASONS and aspect_reasons == ["PRINT_ASPECT_UNCERTAIN"] and camera_matrix is None
             and measured_page_references):

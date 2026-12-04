@@ -24,6 +24,23 @@ def _crop(image, box, mask=None, **kwargs):
     return correct_photo_crop(image, box, mask, auto_orient=False, protect_regions=False, **kwargs)
 
 
+def test_projected_aspect_bound_covers_prints_through_a_nominal_camera():
+    from app.pipeline.perspective import _projected_ratio_error_bound
+
+    width, height = 1000, 700
+    actual_aspect = 1.5
+    corners = np.float64([[0, 0, 0], [3, 0, 0], [3, 2, 0], [0, 2, 0]])
+    nominal = 35 * np.hypot(width, height) / np.hypot(36, 24)
+    for focal in (.75 * nominal, nominal, 1.25 * nominal):
+        camera = np.float64([[focal, 0, .52 * width], [0, focal, .48 * height], [0, 0, 1]])
+        quad, _ = cv2.projectPoints(corners, np.float64([.2, .1, .04]), np.float64([-1.5, -1, 6]), camera, None)
+        quad = quad.reshape(4, 2).astype(np.float32)
+        top, right, bottom, left = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
+        projected = max(top, bottom) / max(left, right)
+        bound = _projected_ratio_error_bound(quad, width, height, projected, 35)
+        assert max(actual_aspect / projected, projected / actual_aspect) - 1 <= bound
+
+
 def test_ambiguous_paper_rim_requires_clear_backing_beyond_the_edge() -> None:
     from app.evaluation.crop_fixtures import synthetic_crop_pages
     from app.pipeline.segmentation_filter import CONTRAST_COMPONENT_SOURCE

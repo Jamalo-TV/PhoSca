@@ -54,7 +54,7 @@ from app.pipeline.dl_enhancement import dl_enhance_photo
 from app.pipeline.enhancement import conservative_enhance_photo, prepare_for_cutout
 from app.pipeline.exif import write_caption_exif
 from app.pipeline.geometry import normalized_vertices_to_pixels
-from app.pipeline.image_ops import calculate_blur_score, load_image, save_jpeg, save_png, sha256_file
+from app.pipeline.image_ops import calculate_blur_score, load_image, load_image_with_metadata, save_jpeg, save_png, sha256_file
 from app.pipeline.ocr import classify_ocr_blocks, run_paddle_ocr, run_sidecar_ocr
 from app.pipeline.page_plane import MeasuredPrintReference, PrintPagePlane
 from app.pipeline.edge_ownership import PageSubstrateModel, cache_peer_optical_edges
@@ -164,7 +164,8 @@ async def ingestion_task_logic(
         logger.warning("page_ingestion_failed", page_id=str(page.id), reason="sha256_verification_failed", **dlq)
         raise ValueError(page.error_message)
 
-    image = await asyncio.to_thread(load_image, BytesIO(payload) if payload is not None else path, extension=path.suffix)
+    image, decoded = await asyncio.to_thread(load_image_with_metadata, BytesIO(payload) if payload is not None else path,
+                                            extension=path.suffix)
     del payload
     if context is not None:
         image.setflags(write=False)
@@ -180,6 +181,7 @@ async def ingestion_task_logic(
         {
             "hash_verified": True,
             "blur_score": blur_score,
+            "equivalent_focal_mm": decoded["equivalent_focal_mm"],
             "blur_threshold": settings.blur_threshold,
             "review_needed": needs_review,
         },
@@ -473,6 +475,7 @@ async def perspective_correction_task_logic(
             enable_classical_retry=settings.enable_classical_segmentation_fallback,
             print_aspect_ratio=manual_aspect,
             camera_matrix=page_camera.matrix if page_camera is not None else None,
+            equivalent_focal_mm=(page_steps.get("ingestion") or {}).get("equivalent_focal_mm"),
             page_plane=page_plane,
             measured_page_references=measured_references,
             neighbor_masks=neighbor_masks,
@@ -526,13 +529,16 @@ async def perspective_correction_task_logic(
         calibration = prediction.get("segmentation_confidence") or {}
         segmentation = page_steps.get("segmentation") or {}
         model = segmentation.get("model_artifact") or {}
+        route = segmentation.get("layout_inference") or {}
+        # Combined calibration is bound to the base, routing policy and registered refiner.
+        profile_model = route.get("base_sha256") if route.get("selected") else model.get("sha256")
         evidence = None
         if not camera_aspect and segmentation_matches_crop_profile(settings, segmentation):
-            evidence = crop_validation_evidence(settings, model.get("sha256"))
+            evidence = crop_validation_evidence(settings, profile_model)
         auto_review = automatic_crop_review_reasons(
             settings, photo.segmentation_confidence, photo.geometry_valid,
-            calibration.get("calibrated") is True and model.get("sha256") is not None
-            and calibration.get("model_sha256") == model["sha256"],
+            calibration.get("calibrated") is True and profile_model is not None
+            and calibration.get("model_sha256") == profile_model,
             prediction.get("segmentation_review_reasons") or [], orientation_reason,
         )
         if camera_aspect:
@@ -545,6 +551,8 @@ async def perspective_correction_task_logic(
             correction_metadata["crop_validation"] = evidence
     full_mode = crop_modes.get("full_print")
     image_mode = crop_modes.get("image_only") or {}
+    if photo.page.blur_score is not None and photo.page.blur_score < settings.blur_threshold:
+        correction_metadata["source_blur_score"] = await asyncio.to_thread(calculate_blur_score, crop_result.rectified_untrimmed)
     ready = geometrically_ready_crop_modes(
         crop_modes, image_only_present=crop_result.image_only is not None,
         image_only_is_full_print=crop_result.image_only is corrected,

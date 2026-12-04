@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     max_request_size: int = Field(default=209_715_200, alias="MAX_REQUEST_SIZE")
     max_image_pixels: int = Field(default=40_000_000, alias="MAX_IMAGE_PIXELS")
     max_image_frames: int = Field(default=1, alias="MAX_IMAGE_FRAMES")
-    pipeline_version: str = Field(default="2026-12-precise-crops-v31", alias="PIPELINE_VERSION")
+    pipeline_version: str = Field(default="2026-12-precise-crops-v32", alias="PIPELINE_VERSION")
     auth_required: bool = Field(default=False, alias="AUTH_REQUIRED")
     blur_threshold: float = Field(default=100.0, alias="BLUR_THRESHOLD")
     yolo_confidence_threshold: float = Field(default=0.7, alias="YOLO_CONFIDENCE_THRESHOLD")
@@ -80,6 +80,15 @@ class Settings(BaseSettings):
         ],
         alias="CORS_ORIGINS",
     )
+
+    @field_validator("yolo_model_path")
+    @classmethod
+    def resolve_packaged_detector(cls, path: Path) -> Path:
+        if path.name == "yolov8-seg-album.onnx" and not path.is_file():
+            packaged = path.parent / "bundled" / path.name
+            if packaged.is_file():
+                return packaged
+        return path
 
 
 @lru_cache

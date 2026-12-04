@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -56,7 +57,16 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
         raise ModelArtifactError(f"model artifact hash mismatch: {identifier}")
     if not record.get("license"):
         raise ModelArtifactError(f"model artifact lacks license metadata: {identifier}")
-    return {"id": identifier, "sha256": actual_hash, "license": record["license"], "input": record.get("input")}
+    verified = {"id": identifier, "sha256": actual_hash, "license": record["license"], "input": record.get("input")}
+    refiner = layout_refiner_name(record)
+    if refiner and refiner != identifier:
+        verified["layout_refiner"] = refiner
+    return verified
+
+
+def layout_refiner_name(record: dict) -> str | None:
+    name = record.get("layout_refiner")
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.onnx", name) else None
 
 
 def _signature(path: Path) -> tuple[int, int, int]:

@@ -69,7 +69,15 @@ def load_image_with_metadata(path: Path | BinaryIO, *, extension: str = "") -> t
             frame_policy = primary_frame_policy(source)
             source_mode = source.mode
             source_bands = list(source.getbands())
-            exif_orientation = source.getexif().get(274, 1)
+            exif = source.getexif()
+            exif_orientation = exif.get(274, 1)
+            try:
+                camera = exif.get_ifd(34665)
+                focal = float(camera.get(41989, 0))  # FocalLengthIn35mmFilm
+                zoom = float(camera.get(41988, 1))  # DigitalZoomRatio; zero denotes no zoom.
+                equivalent_focal_mm = focal if 12 <= focal <= 150 and zoom in (0, 1) else None
+            except (ValueError, TypeError, KeyError, OSError, ZeroDivisionError):
+                equivalent_focal_mm = None
             image = ImageOps.exif_transpose(source)
             exif_orientation_applied = exif_orientation not in {None, 1}
             icc_profile = image.info.get("icc_profile")
@@ -101,6 +109,7 @@ def load_image_with_metadata(path: Path | BinaryIO, *, extension: str = "") -> t
         **contract,
         "frame_policy": frame_policy,
         "exif_orientation_applied": exif_orientation_applied,
+        "equivalent_focal_mm": equivalent_focal_mm,
         "icc_profile_present": bool(icc_profile),
         "icc_to_srgb_applied": icc_converted,
         "working_color_space": "sRGB",

@@ -69,7 +69,7 @@ def _process_peak_rss_bytes(process) -> int | None:
     return None
 
 
-def _worker(root: Path, pipe: Connection) -> None:
+def _worker(root: Path, pipe: Connection, model_path: Path) -> None:
     try:
         import cv2
         import onnxruntime as ort
@@ -99,7 +99,7 @@ def _worker(root: Path, pipe: Connection) -> None:
         from app.pipeline.segmentation import segment_album_page
 
         settings = _runtime_settings(argparse.Namespace(
-            model=Path("models/yolov8-seg-album.onnx"), manifest=Path("models/manifest.json"),
+            model=model_path, manifest=Path("models/manifest.json"),
             visible_mask_model=None, include_classical_fallback=True, proposal_threshold=.25,
             acceptance_threshold=.70, legacy_crop=False,
         ))
@@ -178,16 +178,19 @@ def main() -> None:
         os.environ[variable] = "2"
     pipes, workers = {}, {}
     rows = []
+    model = Path("models/yolov8-seg-album.onnx")
+    if not model.is_file():
+        model = model.parent / "bundled" / model.name
     report = {
         "platform": platform.platform(), "worker_threads": 2,
-        "model_sha256": hashlib.sha256(Path("models/yolov8-seg-album.onnx").read_bytes()).hexdigest(),
+        "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
         "measurements": rows,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         for name, source in (("baseline", args.baseline.resolve()), ("candidate", root)):
             parent, child = multiprocessing.Pipe()
-            worker = multiprocessing.Process(target=_worker, args=(source, child))
+            worker = multiprocessing.Process(target=_worker, args=(source, child, model))
             worker.start()
             child.close()
             pipes[name], workers[name] = parent, worker

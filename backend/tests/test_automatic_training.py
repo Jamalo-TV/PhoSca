@@ -16,6 +16,27 @@ def trainer(monkeypatch):
     return auto_train
 
 
+@pytest.mark.parametrize("bundled", [True, False])
+def test_seed_checkpoint_uses_packaged_or_custom_model_sidecars(trainer, tmp_path, monkeypatch, bundled):
+    monkeypatch.chdir(tmp_path)
+    registry = tmp_path / "models"
+    model_dir = registry / "bundled" if bundled else tmp_path / "custom"
+    model_dir.mkdir(parents=True)
+    model = model_dir / ("yolov8-seg-album.onnx" if bundled else "custom.onnx")
+    settings = SimpleNamespace(yolo_model_path=model, model_manifest_path=registry / "manifest.json")
+    sidecars = registry if bundled else model_dir
+    seed = sidecars / "yolo11n-seg.pt"
+    seed.touch()
+    assert trainer.seed_checkpoint(settings, "a" * 64, None) == seed
+    run = tmp_path / "runs" / "best.pt"
+    run.parent.mkdir()
+    run.touch()
+    (sidecars / model.with_suffix(".training.json").name).write_text(json.dumps({
+        "onnx_sha256": "a" * 64, "best_checkpoint": str(run),
+    }))
+    assert trainer.seed_checkpoint(settings, "a" * 64, None) == run
+
+
 def test_holdout_keeps_previous_pages_separate_and_prefers_whole_albums(trainer):
     def pages(albums):
         return [trainer.ConfirmedPage(UUID(int=i + 1), f"{i:064x}", album, "checked", "consent", "outline", Path("unused"))

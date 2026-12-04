@@ -76,14 +76,18 @@ def seed_checkpoint(settings, base_hash: str, requested: Path | None) -> Path:
         if not requested.is_file():
             raise FileNotFoundError("Requested local training checkpoint is missing")
         return requested
-    receipt = settings.yolo_model_path.with_suffix(".training.json")
+    model = settings.yolo_model_path
+    registry_dir = settings.model_manifest_path.parent
+    if model == registry_dir / "bundled" / "yolov8-seg-album.onnx":
+        model = registry_dir / model.name
+    receipt = model.with_suffix(".training.json")
     if receipt.is_file():
         record = json.loads(receipt.read_bytes())
         if record.get("onnx_sha256") == base_hash and record.get("best_checkpoint"):
             path = Path(record["best_checkpoint"]).resolve()
             if path.is_relative_to(Path("runs").resolve()) and path.is_file():
                 return path
-    for path in (settings.yolo_model_path.parent / "yolo11n-seg.pt", Path("yolo11n-seg.pt")):
+    for path in (model.parent / "yolo11n-seg.pt", Path("yolo11n-seg.pt")):
         if path.is_file():
             return path
     raise FileNotFoundError("Local segmentation training checkpoint is missing")

@@ -1573,9 +1573,14 @@ def _initial_print_sides(image, proposal, radius, wider, substrate, neighbor_pol
                 own_rim = estimate_own_rim_lab(image, fitted, proposal, exclude_side=index)
                 if own_rim is not None and _is_pale_stock(own_rim) and float(np.linalg.norm(color - own_rim)) <= 14.0:
                     matches_other_sides_paper = True
+            endpoints = proposal[[index, (index + 1) % 4]]
+            recovered = _line_endpoints(*endpoints, alternate)
+            # The stronger interior edge can be the motif. Recover the submitted
+            # edge when the native outer line and stock on three sides agree.
+            agrees_with_seed = index in corroborated and np.max(np.linalg.norm(recovered - endpoints, axis=1)) <= 1.5
             if (
                 ((not replaces_supported and distinct_from_substrate) or matches_other_sides_paper)
-                and _flanks_support_single_side_extension(image, proposal, fitted, index, alternate, color)
+                and (agrees_with_seed or _flanks_support_single_side_extension(image, proposal, fitted, index, alternate, color))
             ):
                 result = fitted[index][1]
                 result.update(retry)

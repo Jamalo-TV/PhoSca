@@ -1,17 +1,25 @@
 """A customer sees one result and at most one question per uploaded page."""
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
 from uuid import UUID
 
+import cv2
+import numpy as np
 from fastapi import HTTPException
+from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models import Album, ExtractedPhoto, Page, PageStatus, PhotoStatus
+from app.pipeline.confidence import is_sha256
+from app.pipeline.crop_sampling import OWNED_BILINEAR
+from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, segmentation_inference_error
+from app.pipeline.geometry import normalized_polygon_overlap
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
 
@@ -71,6 +79,159 @@ def describe_photo(photo: ExtractedPhoto) -> dict:
     }
 
 
+def _outline_iou(outline, quad) -> float:
+    try:
+        first, second = [
+            np.array([(p["x"], p["y"]) for p in points], dtype=float) for points in (outline, quad)
+        ]
+        if len(first) < 3 or second.shape != (4, 2):
+            return 0.0
+        low = np.minimum(first.min(axis=0), second.min(axis=0))
+        span = np.maximum(first.max(axis=0), second.max(axis=0)) - low
+        if not np.all(span > 0):
+            return 0.0
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    # Small prints need the same overlap resolution as full-page prints.
+    return normalized_polygon_overlap((first - low) / span, (second - low) / span).iou
+
+
+@lru_cache(maxsize=512)
+def _jpeg_content(path: Path, modified_ns: int, size: int, expected_size: tuple[int, int]) -> str:
+    """Distinguish aligned ink on uniform stock from a crop with distributed image tones."""
+    with Image.open(path) as image:
+        if image.size != expected_size:
+            return "unavailable"
+        image.draft("L", (480, 480))
+        image.thumbnail((480, 480))
+        gray = np.asarray(image.convert("L"))
+    height, width = gray.shape
+    if min(height, width) < 32:
+        return "unknown"
+    y, x = max(1, height // 25), max(1, width // 25)
+    core = gray[y:-y, x:-x]
+    paper = float(np.median(core))
+    if paper >= 125 and np.mean(np.abs(core.astype(float) - paper) <= 10) >= .8:
+        ink = np.uint8(core < paper - 35)
+        if .003 <= ink.mean() <= .18:
+            _, _, components, _ = cv2.connectedComponentsWithStats(ink)
+            for boxes, across, down in ((components[1:], width, height),
+                                        (components[1:, [1, 0, 3, 2, 4]], height, width)):
+                glyphs = [part for part in boxes if part[4] >= 3 and 2 <= part[3] <= .20 * down
+                          and part[2] <= .52 * across and part[2] <= 12 * part[3]]
+                if not 3 <= len(glyphs) <= 500 or sum(part[4] for part in glyphs) < .90 * ink.sum():
+                    continue
+                for part in glyphs:
+                    baseline = part[1] + part[3]
+                    line = [g for g in glyphs if abs(g[1] + g[3] - baseline) <= .40 * max(g[3], part[3])]
+                    if len(line) >= 3 and max(g[0] + g[2] for g in line) - min(g[0] for g in line) >= .22 * across:
+                        return "caption"
+    histogram = np.bincount((core // 16).ravel(), minlength=16)
+    if (histogram >= .015 * core.size).sum() >= 6:
+        tiles = [tile for row in np.array_split(core, 3) for tile in np.array_split(row, 3, axis=1)]
+        if sum(np.ptp(np.percentile(tile, [10, 90])) >= 30 for tile in tiles) >= 4:
+            return "photographic"
+    return "unknown"
+
+
+def _source_content(path: str, shape: dict) -> str:
+    try:
+        source = Path(path)
+        stat = source.stat()
+        return _jpeg_content(source, stat.st_mtime_ns, stat.st_size, (shape.get("width"), shape.get("height")))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return "unavailable"
+
+
+def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_route: dict | None = None) -> bool:
+    """Assess the untrimmed customer JPEG using the detected mask and the measured print edges."""
+    metadata = photo.enhancement_applied or {}
+    correction = metadata.get("correction") or {}
+    full = (correction.get("crop_modes") or {}).get("full_print") or {}
+    mask = photo.segmentation_mask or {}
+    variant = released_variant_from_photo(photo)
+    if (not photo.geometry_valid or photo.status == PhotoStatus.failed
+            or photo.segmentation_confidence is None or photo.segmentation_confidence < settings.yolo_confidence_threshold
+            or mask.get("source") != "yolo_seg_mask" or variant not in {"original", "source_corrected"}
+            or variant_path_from_photo(photo, variant) != correction.get("untrimmed_path")
+            or correction.get("status") != "completed" or correction.get("rounded_stock_detected")
+            or (correction.get("protected_regions") or {}).get("passed") is not True):
+        return False
+    allowed = OPTIONAL_REASONS | {
+        CROP_VALIDATION_UNAVAILABLE, "SEGMENTATION_CONFIDENCE_UNCALIBRATED", "segmentation_confidence_uncalibrated",
+    }
+    if (correction.get("orientation") or {}).get("decision") == "advisory_preserve":
+        allowed.add("ORIENTATION_UNCERTAIN")
+    # A customer source crop can retain the apparent proportions of a nearly flat scan.
+    # Precise-mode downloads still require the independently validated physical aspect.
+    aspect = correction.get("aspect_ratio_estimation") or {}
+    plane = aspect.get("page_plane") or {}
+    if aspect.get("method") == "projected_side_lengths" and (
+        (correction.get("quad_validation") or {}).get("local_scale_variation", float("inf")) <= 1.05
+        or aspect.get("projected_ratio_error_bound", float("inf")) <= .04
+    ):
+        allowed.add("PRINT_ASPECT_UNCERTAIN")
+    if (plane.get("supporting_prints", 0) >= 6 and plane.get("independent_aspect_difference", 1) <= .01
+            and plane.get("source_corner_residual_px", 1) <= .85):
+        if aspect.get("method") == "affine_page_preview" and plane.get("affine_aspect_bound", 1) <= .04:
+            allowed.add("PRINT_ASPECT_UNCERTAIN")
+        elif aspect.get("method") in {"estimated_page_plane", "measured_page_plane"}:
+            allowed.add("PRINT_ASPECT_REFERENCE_REVIEW")
+    fitted = full.get("warp_quad")
+    proposal = mask.get("proposal_polygon") or mask.get("polygon")
+    proposal_iou = _outline_iou(proposal, fitted)
+    boundary = correction.get("boundary_refinement") or {}
+    sides = [boundary.get(name) or {} for name in ("top", "right", "bottom", "left")]
+    # Every detector can agree on the motif when a pale physical border blends into the page.
+    if all(edge.get("exterior_stock_band") and "observed_rim_lab" not in edge
+           and not edge.get("matched_print_rim") for edge in sides):
+        return False
+    independent = (
+        proposal_iou >= .90 and _outline_iou(mask.get("corroborated_print_polygon"), fitted) >= .97
+        and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3
+        and all((edge.get("support") or 0) >= .50 for edge in sides)
+    )
+    mirrored = (
+        proposal_iou >= .95 and _outline_iou(mask.get("mirrored_print_polygon"), fitted) >= .97
+        and all((edge.get("support") or 0) >= .80 for edge in sides)
+        and sum((edge.get("corner_support") or 0) >= .65 for edge in sides) >= 3
+    )
+    consensus_models = mask.get("layout_consensus_models") or {}
+    consensus = bool(
+        layout_route and is_sha256(layout_route.get("base_sha256")) and is_sha256(layout_route.get("model_sha256"))
+        and layout_route["base_sha256"] != layout_route["model_sha256"] and consensus_models == {
+            "base_sha256": layout_route["base_sha256"], "layout_sha256": layout_route["model_sha256"],
+        }
+        and proposal_iou >= .97 and _outline_iou(mask.get("layout_consensus_polygon"), fitted) >= .97
+        and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3
+        and all((edge.get("support") or 0) >= .60 for edge in sides)
+    )
+    if consensus:
+        consensus = _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"
+    if independent or consensus:
+        allowed.update({"PRINT_CORNERS_UNCERTAIN", "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS",
+                        "PRINT_EDGE_CONFIRMATION_REQUIRED"})
+    elif mirrored:
+        allowed.add("PRINT_CORNERS_UNCERTAIN")
+    reasons = (set(metadata.get("review_reasons") or []) | set(metadata.get("segmentation_review_reasons") or [])
+               | set(full.get("reason_codes") or []))
+    if reasons - allowed or not reasons or not full.get("reason_codes"):
+        return False
+    motif = (correction.get("crop_modes") or {}).get("image_only") or {}
+    measured_border = ((motif.get("geometry_status") == "ready" or motif.get("status") == "ready")
+                       and (correction.get("border_trim") or {}).get("method") == "fitted_print_edges_v3"
+                       and (correction.get("border_trim") or {}).get("applied") is True
+                       and _outline_iou(proposal, motif.get("warp_quad")) >= .95)
+    measured = ((proposal_iou >= .95 or measured_border) and correction.get("refined_visibility_source") == "physical_print_boundary"
+            and full.get("sampling") == OWNED_BILINEAR
+            and (full.get("geometry_status") == "ready"
+                 or full.get("reason_codes") in (["PRINT_ASPECT_UNCERTAIN"], ["PRINT_ASPECT_REFERENCE_REVIEW"]))
+            and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
+                    and (edge.get("corner_support") or 0) >= .65 for edge in sides))
+    return consensus or ((independent or mirrored or measured)
+                         and _source_content(correction["untrimmed_path"], full.get("shape") or {}) not in {"caption", "unavailable"})
+
+
 def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> dict:
     items = [describe_photo(photo) for photo in photos]
     # Bind the decision to the visible results; a later edit or rescan can ask again.
@@ -81,7 +242,27 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
     checked = metadata.get("customer_checked") == revision
     state = page.status.value
     reason = None
+    quality_note = None
     if page.status in {PageStatus.completed, PageStatus.review_needed}:
+        accepted_sources = set()
+        segmentation = ((metadata.get("steps") or {}).get("segmentation") or {})
+        if (is_sha256((segmentation.get("model_artifact") or {}).get("sha256"))
+                and not segmentation_inference_error(segmentation)
+                and not segmentation.get("dense_tile_inference")
+                and not (segmentation.get("source_contour_refinement") or {}).get("ownership_conflicts")
+                and not (segmentation.get("visible_mask_refinement") or {}).get("ownership_unresolved")):
+            route = segmentation.get("layout_inference") or {}
+            active_hash = route.get("model_sha256") if route.get("selected") else route.get("base_sha256")
+            if active_hash != segmentation["model_artifact"]["sha256"]:
+                route = {}
+            for photo, item in zip(photos, items):
+                if item["needs_check"] and item["image"] and _supported_source_crop(photo, settings, route):
+                    item["needs_check"] = False
+                    accepted_sources.add(photo.id)
+            # Honor a matching pre-upgrade confirmation. Fresh confirmations use the actual displayed flags.
+            if accepted_sources and not checked:
+                revision = sha256(json.dumps(snapshot, default=str, sort_keys=True).encode()).hexdigest()
+                checked = metadata.get("customer_checked") == revision
         if not items:
             reason = ("PhoSca hat keine Fotos gefunden. Markiere fehlende Fotos oder bestätige die Seite ohne Fotos."
                       if german else "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is.")
@@ -91,16 +272,23 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
         elif any(item["needs_check"] for item in items):
             reason = ("Prüfe, ob die markierten Rahmen genau an den Fotokanten liegen."
                       if german else "Take a look at the outlines. Do they follow the edges of your photos?")
-        elif page.blur_score is not None and page.blur_score < settings.blur_threshold:
-            reason = ("Der Scan wirkt unscharf. Prüfe, ob die Fotos deutlich genug sind."
-                      if german else "This page looks a little soft. Check that the photos look right to you.")
         elif page.error_message:
             reason = ("Prüfe, ob PhoSca alle Fotos auf dieser Seite erkannt hat."
                       if german else "Check that we found each photo on this page.")
+        elif page.blur_score is not None and page.blur_score < settings.blur_threshold and any(
+            ((photo.enhancement_applied or {}).get("correction") or {}).get("source_blur_score", 0) < settings.blur_threshold
+            for photo in photos
+        ):
+            softness = ("Der Scan wirkt unscharf. Prüfe, ob die Fotos deutlich genug sind."
+                        if german else "This page looks a little soft. Check that the photos look right to you.")
+            if all(photo.id in accepted_sources or customer_files(photo).verified_edges for photo in photos):
+                quality_note = softness
+            else:
+                reason = softness
         state = "check" if reason and not checked else "ready"
     return {
         "id": page.id, "name": page.original_filename, "state": state,
-        "reason": reason if state == "check" else None, "revision": revision, "photos": items,
+        "reason": reason if state == "check" else None, "quality_note": quality_note, "revision": revision, "photos": items,
         "edits_to_confirm": bool(metadata.get("customer_edited")) and not checked,
     }
 

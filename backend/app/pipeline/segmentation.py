@@ -32,6 +32,7 @@ from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
     SOURCE_CONTOUR_REVISION,
+    only_backing_outside_print,
     paper_and_edge_rejection_reasons,
     paper_around_nested_print,
 )
@@ -191,7 +192,9 @@ def _build_letterbox_transform(
     )
 
 
-def _letterbox_image(image: np.ndarray, input_width: int, input_height: int) -> tuple[np.ndarray, _LetterboxTransform]:
+def _letterbox_image(
+    image: np.ndarray, input_width: int, input_height: int, *, mirrored: bool = False,
+) -> tuple[np.ndarray, _LetterboxTransform]:
     source_height, source_width = image.shape[:2]
     transform = _build_letterbox_transform(source_width, source_height, input_width, input_height)
     resized = cv2.resize(
@@ -202,7 +205,7 @@ def _letterbox_image(image: np.ndarray, input_width: int, input_height: int) -> 
     canvas = np.full((input_height, input_width, image.shape[2]), 114, dtype=image.dtype)
     left = int(transform.pad_x)
     top = int(transform.pad_y)
-    canvas[top : top + transform.resized_height, left : left + transform.resized_width] = resized
+    canvas[top : top + transform.resized_height, left : left + transform.resized_width] = resized[:, ::-1] if mirrored else resized
     return canvas, transform
 
 
@@ -937,7 +940,7 @@ def _find_contrast_candidates(image: np.ndarray, min_area_ratio: float, scale: f
 
 
 def _component_has_print_stock(
-    image: np.ndarray, quad: np.ndarray, background: np.ndarray, threshold: float, offset: float = 2,
+    image: np.ndarray, quad: np.ndarray, background: np.ndarray | None, threshold: float, offset: float = 2,
 ) -> bool:
     x, y, w, h = cv2.boundingRect(quad)
     pad = int(np.ceil(offset)) + 1
@@ -955,6 +958,8 @@ def _component_has_print_stock(
     colors = cv2.remap(lab, coords[:, :, 0].copy(), coords[:, :, 1].copy(), cv2.INTER_LINEAR).reshape(4, 2, -1, 3)
     inside, outside = colors[:, 0], colors[:, 1]
     stock = np.median(inside, axis=(0, 1))
+    if background is None:
+        background = np.median(outside, axis=(0, 1))
     if (not _is_pale_stock(stock) or np.linalg.norm(stock - background) <= threshold
             or np.any(np.mean(np.linalg.norm(inside - stock, axis=2) <= 10, axis=1) < .75)
             or np.any(np.mean(np.linalg.norm(outside - background, axis=2) <= threshold, axis=1) < .58)):
@@ -969,13 +974,137 @@ def _component_has_print_stock(
     return bool(np.unique(bins, return_counts=True)[1].max() < .65 * len(bins))
 
 
-def _find_separated_contrast_prints(image: np.ndarray, settings: Settings) -> list[SegmentationDetection]:
+def _prints_with_closed_rims(
+    work: np.ndarray, lab: np.ndarray, native_size: tuple[int, int], settings: Settings,
+) -> list[SegmentationDetection]:
+    # A light print border remains a closed ring on a dark leaf even when the
+    # camera frame contains tabletop of an entirely different color.
+    stock = cv2.inRange(lab, (185, 107, 107), (255, 149, 149))
+    contours, hierarchy = cv2.findContours(stock, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is None:
+        return []
+    area = stock.size
+    prints = []
+    for index, (_, _, child, parent) in enumerate(hierarchy[0]):
+        if parent >= 0 or child < 0:
+            continue
+        contour = contours[index]
+        outer_area = cv2.contourArea(contour)
+        if not .008 * area <= outer_area <= .50 * area:
+            continue
+        # A single substantial enclosed motif distinguishes a print from text
+        # labels, and from album sheets containing several separate images.
+        holes = []
+        while child >= 0:
+            if cv2.contourArea(contours[child]) > .10 * outer_area:
+                holes.append(cv2.contourArea(contours[child]) / outer_area)
+            child = hierarchy[0, child, 0]
+        if len(holes) != 1 or not .52 <= holes[0] <= .98:
+            continue
+        hull = cv2.convexHull(contour)
+        quad = cv2.approxPolyDP(hull, .018 * cv2.arcLength(hull, True), True).reshape(-1, 2)
+        if len(quad) != 4 or not .95 <= outer_area / max(cv2.contourArea(quad), 1.) <= 1.06:
+            continue
+        quad = order_quad_cyclic(quad)
+        inset = max(2., .02 * np.min(np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)))
+        if not _component_has_print_stock(work, quad, None, 20., inset):
+            continue
+        visible = cv2.approxPolyDP(contour, .75, True).reshape(-1, 2).astype(np.float32)
+        visible = _native_pixel_centers(visible, work.shape[1::-1], native_size)
+        detection = _make_detection(
+            box={}, points=visible, confidence=.90, image_width=native_size[0], image_height=native_size[1],
+            settings=settings, source="classical_border_quad", detector_source=CONTRAST_COMPONENT_SOURCE,
+        )
+        if detection is not None and detection.geometry_valid:
+            prints.append(replace(detection, mask=detection.mask | {"corner_refinement": "closed_stock_rim"}))
+    return prints
+
+
+def _borderless_print_patch(lab: np.ndarray, quad: np.ndarray) -> bool:
+    target = np.float32([[12, 12], [107, 12], [107, 107], [12, 107]])
+    extent = np.float32([lab.shape[1] - 1, lab.shape[0] - 1])
+    mapping = cv2.getPerspectiveTransform(target, quad)
+    corners = cv2.perspectiveTransform(np.float32([[[4, 4], [115, 4], [115, 115], [4, 115]]]), mapping)[0]
+    if np.any((corners < 0) | (corners > extent)):
+        return False
+    patch = cv2.warpPerspective(lab, mapping, (120, 120), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR).astype(np.float32)
+    sides = np.stack([np.rot90(patch, i)[:, 23:97] for i in range(4)])
+    outside = sides[:, 5:10]
+    backing = np.median(outside, axis=(1, 2))
+    # Require one common material outside all four sides, allowing local lighting variation.
+    if np.linalg.norm(backing - np.median(backing, axis=0), axis=1).max() > 14:
+        return False
+    residual = np.linalg.norm(outside - backing[:, None, None], axis=-1)
+    noise = np.percentile(residual, 85, axis=(1, 2))
+    if np.max(noise) > 9:
+        return False
+    # A pocket seam departs from the backing for a thin line and immediately returns.
+    local = np.median(outside, axis=1)
+    departure = np.linalg.norm(sides[:, [14, 16, 19]] - local[:, None], axis=-1)
+    if np.any(np.mean(np.min(departure, axis=1) > np.maximum(4., 2 * noise)[:, None], axis=1) < .65):
+        return False
+    interior = patch[21:99, 21:99]
+    spread = np.linalg.norm(interior - np.median(interior, axis=(0, 1)), axis=-1)
+    return bool(np.percentile(spread, 50) > 9 and np.percentile(spread, 90) > 20)
+
+
+def _prints_on_common_backing(
+    lab: np.ndarray, native_size: tuple[int, int], settings: Settings, known: list[SegmentationDetection],
+) -> list[SegmentationDetection]:
+    height, width = lab.shape[:2]
+    samples = lab[::max(1, height // 96), ::max(1, width // 96)].reshape(-1, 3)
+    bins = (samples // 16).astype(np.int32) @ [256, 16, 1]
+    counts = np.bincount(bins)
+    backings = []
+    prints = []
+    for color in np.argsort(counts)[::-1]:
+        if len(backings) == 2 or counts[color] < .05 * len(samples):
+            break
+        tone = np.median(samples[bins == color], axis=0).astype(int)
+        if any(np.linalg.norm(tone - other) < 20 for other in backings):
+            continue
+        backings.append(tone)
+        ink = cv2.bitwise_not(cv2.inRange(lab, np.uint8(np.maximum(0, tone - 5)), np.uint8(np.minimum(255, tone + 5))))
+        contours, _ = cv2.findContours(ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if not .014 * width * height <= area <= .52 * width * height:
+                continue
+            x, y, w, h = cv2.boundingRect(contour)
+            box = pixel_box_to_normalized(x, y, w, h, width, height)
+            if any(_normalized_box_overlap(box, item.bounding_box)[0] > .80 for item in (*known, *prints)):
+                continue
+            hull = cv2.convexHull(contour)
+            approx = cv2.approxPolyDP(hull, .014 * cv2.arcLength(hull, True), True).reshape(-1, 2)
+            for seed in (approx, cv2.boxPoints(cv2.minAreaRect(hull))):
+                if len(seed) != 4 or not .91 <= area / max(cv2.contourArea(seed), 1.) <= 1.04:
+                    continue
+                quad = order_quad_cyclic(seed)
+                if not _borderless_print_patch(lab, quad):
+                    continue
+                native = _native_pixel_centers(quad, (width, height), native_size)
+                item = _make_detection(box=box, points=native, confidence=.86, image_width=native_size[0],
+                                       image_height=native_size[1], settings=settings, source="classical_border_quad",
+                                       detector_source=CONTRAST_COMPONENT_SOURCE)
+                if item is not None and item.geometry_valid:
+                    prints.append(replace(item, mask=item.mask | {"corner_refinement": "local_backing"}))
+                break
+    return prints
+
+
+def _find_separated_contrast_prints(
+    image: np.ndarray, settings: Settings, *, closed_rims_only: bool = False,
+) -> list[SegmentationDetection]:
     height, width = image.shape[:2]
     work = _detection_view(image)
     work_size = work.shape[1::-1]
     stock_offset = 2 * max(width / work_size[0], height / work_size[1])
     area = work_size[0] * work_size[1]
     lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
+    rim_prints = _prints_with_closed_rims(work, lab, (width, height), settings)
+    rim_prints += _prints_on_common_backing(lab, (width, height), settings, rim_prints)
+    if closed_rims_only:
+        return rim_prints
     background, _ = _frame_background_lab_model(lab)
     squared_distance = np.zeros(lab.shape[:2], np.float32)
     for index, tone in enumerate(background):
@@ -1010,7 +1139,10 @@ def _find_separated_contrast_prints(image: np.ndarray, settings: Settings) -> li
         )
         if detection is not None and detection.geometry_valid:
             candidates.append(detection)
-    return candidates
+    # Keep existing native straight-edge fits where both methods found the print.
+    return candidates + [item for item in rim_prints if not any(
+        _normalized_box_overlap(item.bounding_box, other.bounding_box)[0] > .85 for other in candidates
+    )]
 
 
 def _find_contour_candidates(image: np.ndarray, min_area_ratio: float, scale: float = 1.) -> list[_ContourCandidate]:
@@ -2172,6 +2304,74 @@ def _recover_dense_prints(
     )}
 
 
+def _source_side_support(
+    source: np.ndarray, points: np.ndarray, min_contrast: float, *, compare_exterior: bool = False,
+) -> list[float]:
+    try:
+        quad, _ = quad_from_polygon(points)
+    except ValueError:
+        return [0.] * 4
+    lengths = np.linalg.norm(quad - np.roll(quad, 1, axis=0), axis=1)
+    offset = max(2., .018 * lengths.min())
+    strength = []
+    for start, end in zip(quad, np.roll(quad, -1, axis=0), strict=True):
+        offsets = [-2 * offset, -offset, offset, 2 * offset] if compare_exterior else [-offset, offset]
+        band = _edge_band(source, start, end, offsets)
+        if band is None:
+            strength.append(0.)
+        elif compare_exterior:
+            # A textured album leaf can vary across a proposal without forming a print edge.
+            exterior = np.linalg.norm(band[:, 0] - band[:, 1], axis=1)
+            transition = np.linalg.norm(band[:, 1] - band[:, 2], axis=1)
+            strength.append(float(np.mean(transition > np.maximum(min_contrast, 1.4 * exterior))))
+        else:
+            strength.append(float(np.mean(np.linalg.norm(band[:, 0] - band[:, 1], axis=1) >= min_contrast)))
+    return strength
+
+
+def _check_mirrored_view(
+    source: np.ndarray, detections: list[SegmentationDetection], mirrored: list[SegmentationDetection], settings: Settings,
+) -> tuple[list[SegmentationDetection], int]:
+    """Keep a repeatable mask or recover an isolated print only when its four sides cross a material boundary."""
+    height, width = source.shape[:2]
+    selected = detections.copy()
+    polygons = [_detection_polygon(item) for item in selected]
+    confirmed = 0
+    for item in mirrored:
+        if (not item.geometry_valid or item.mask.get("source") != "yolo_seg_mask"
+                or item.confidence < settings.yolo_confidence_threshold):
+            continue
+        polygon = _detection_polygon(item).copy()
+        polygon[:, 0] = 1. - polygon[:, 0]
+        points = normalized_vertices_to_pixels(polygon, width, height)
+        if min(_source_side_support(source, points, 14.)) < .70:
+            continue
+        lower, upper = polygon.min(axis=0), polygon.max(axis=0)
+        box = dict(x1=float(lower[0]), y1=float(lower[1]), x2=float(upper[0]), y2=float(upper[1]))
+        overlaps = {}
+        for i, candidate in enumerate(selected):
+            if _normalized_box_overlap(box, candidate.bounding_box)[0] > 0:
+                overlap = _proposal_overlap(polygon, polygons[i])
+                if max(overlap.first_containment, overlap.second_containment) > .10:
+                    overlaps[i] = overlap.iou
+        if len(overlaps) == 1:
+            i, iou = next(iter(overlaps.items()))
+            if i < len(detections) and iou >= .94 and selected[i].mask.get("source") == "yolo_seg_mask":
+                selected[i] = replace(selected[i], mask=selected[i].mask | {
+                    "mirrored_print_polygon": _normalized_polygon(points, width, height),
+                })
+                confirmed += 1
+        elif not overlaps:
+            projected = _make_detection(
+                box=box, points=points, confidence=item.confidence, image_width=width, image_height=height,
+                settings=settings, source="yolo_seg_mask", detector_source="yolo_onnx_mirrored",
+            )
+            if projected is not None and projected.geometry_valid:
+                selected.append(projected)
+                polygons.append(polygon)
+    return selected, confirmed
+
+
 def _project_deskewed_detection(
     detection: SegmentationDetection, view_shape: tuple[int, ...], image_shape: tuple[int, ...],
     inverse: np.ndarray, settings: Settings,
@@ -2255,6 +2455,28 @@ def refine_album_page_result(
                 rejected[index] = "plain_capture_backing"
 
     if source_image is not None:
+        # Overlap alone cannot distinguish an offset duplicate from two stacked prints.
+        # Use a better-supported perimeter, then inspect the part it does not explain.
+        boundaries = [item.mask.get("boundary_evidence") or {} for item in result.detections]
+        outlines = [_detection_polygon(item) for item in result.detections]
+        anchors = sorted(
+            (i for i, item in enumerate(result.detections) if i not in rejected and item.geometry_valid
+             and boundaries[i].get("edge_support", 0) >= .55 and boundaries[i].get("border_contrast", 0) >= .55),
+            key=lambda i: boundaries[i].get("score", 0), reverse=True,
+        )
+        for peer in anchors:
+            if peer in rejected:
+                continue
+            for i, item in enumerate(result.detections):
+                if i in rejected or boundaries[peer].get("score", 0) < boundaries[i].get("score", 0) + .12:
+                    continue
+                _, _, coverage, peer_coverage = _normalized_box_overlap(
+                    item.bounding_box, result.detections[peer].bounding_box,
+                )
+                if (coverage >= .18 and peer_coverage >= .20
+                        and only_backing_outside_print(source_image, outlines[i], outlines[peer])):
+                    rejected[i] = "overlapping_capture_backing"
+
         peers = [item for i, item in enumerate(result.detections) if i not in rejected and item.geometry_valid
                  and item.confidence >= .75 and (item.mask.get("boundary_evidence", {}).get("score") or 0) >= .58]
         photo_peers = [item for i, item in enumerate(result.detections) if i not in rejected and item.geometry_valid
@@ -2604,10 +2826,10 @@ def _refine_album_windows(image: np.ndarray, result: SegmentationResult) -> Segm
 
 
 def _recover_separated_contrast_prints(
-    image: np.ndarray, result: SegmentationResult, settings: Settings,
+    image: np.ndarray, result: SegmentationResult, settings: Settings, *, closed_rims_only: bool = False,
 ) -> SegmentationResult:
-    candidates = _find_separated_contrast_prints(image, settings)
-    if len(candidates) < 2:
+    candidates = _find_separated_contrast_prints(image, settings, closed_rims_only=closed_rims_only)
+    if not candidates:
         return result
     originals = result.detections
     original_polygons = [_detection_polygon(item) for item in originals]
@@ -2622,12 +2844,34 @@ def _recover_separated_contrast_prints(
     matches = [{index for index, overlap in enumerate(row)
                 if overlap.first_containment >= .94 and overlap.second_containment >= .70}
                for row in comparisons]
+    corroborated = {}
+    for old, (item, row) in enumerate(zip(originals, comparisons, strict=True)):
+        if item.mask.get("source") != "yolo_seg_mask" or not str(item.mask.get("detector_source")).startswith("yolo_onnx"):
+            continue
+        agreeing = [j for j, overlap in enumerate(row) if overlap.iou >= .85]
+        if len(agreeing) == 1 and sum(other[agreeing[0]].iou >= .50 for other in comparisons) == 1:
+            corroborated[old] = replace(item, mask=item.mask | {
+                "corroborated_print_polygon": candidates[agreeing[0]].mask["polygon"],
+            })
+    offsets = [{index for index, overlap in enumerate(row)
+                if index not in matches[old] and overlap.iou > .10
+                and only_backing_outside_print(image, original_polygons[old], verified_polygons[index])}
+               for old, row in enumerate(comparisons)]
+    if len(candidates) == 1 and not any(offsets):
+        if not corroborated:
+            return result
+        return SegmentationResult([corroborated.get(i, item) for i, item in enumerate(originals)], result.metadata)
     containers = {}
     height, width = image.shape[:2]
     for index, (item, row) in enumerate(zip(originals, comparisons, strict=True)):
         score = (item.mask.get("boundary_evidence") or {}).get("score", 1.)
         children = {child for child, overlap in enumerate(row) if overlap.second_containment >= .28}
-        if matches[index] or score >= .55 or len(children) < 2 or sum(row[j].first_containment for j in children) < .24:
+        if matches[index] or len(children) < 2 or sum(row[j].first_containment for j in children) < .24:
+            continue
+        if only_backing_outside_print(image, original_polygons[index], *(verified_polygons[j] for j in children)):
+            containers[index] = children
+            continue
+        if score >= .55:
             continue
         try:
             seed, _ = quad_from_polygon(normalized_vertices_to_pixels(original_polygons[index], width, height))
@@ -2641,14 +2885,19 @@ def _recover_separated_contrast_prints(
     replaced = set()
     for index, candidate in enumerate(candidates):
         duplicates = {old for old, group in enumerate(matches) if index in group}
-        if any(comparisons[old][index].second_containment >= .94 for old in duplicates):
+        shifted = {old for old, group in enumerate(offsets) if index in group}
+        if any(comparisons[old][index].second_containment >= .94 or (
+            candidate.mask.get("corner_refinement") in ("closed_stock_rim", "local_backing")
+            and originals[old].mask.get("source") == "yolo_seg_mask" and originals[old].confidence >= .75
+        ) for old in duplicates):
+            replaced.update(shifted)
             continue
         if any(row[index].second_containment > .20 for old, row in enumerate(comparisons)
-               if old not in duplicates and old not in containers):
+               if old not in duplicates and old not in shifted and old not in containers):
             continue
         adopted[index] = candidate
-        replaced.update(duplicates)
-    if not adopted:
+        replaced.update(duplicates | shifted)
+    if not (adopted or replaced or containers or corroborated):
         return result
 
     # Keep a weak enclosing proposal if the separate prints do not survive the overlap checks.
@@ -2657,14 +2906,15 @@ def _recover_separated_contrast_prints(
                        or any(child in group and other not in replaced for other, group in enumerate(matches))]
         if len(represented) < 2 or sum(comparisons[old][child].first_containment for child in represented) < .24:
             return result
-    kept = [item for i, item in enumerate(originals) if i not in replaced and i not in containers]
-    inputs = _boundary_inputs(image)
-    for candidate in adopted.values():
-        kept.append(replace(candidate, mask={**candidate.mask,
-            "evidence_schema": "segmentation_detection_evidence_v1",
-            "boundary_evidence": _detection_boundary_evidence(candidate, *inputs),
-            "geometry_evidence": _detection_geometry_evidence(candidate),
-        }))
+    kept = [corroborated.get(i, item) for i, item in enumerate(originals) if i not in replaced and i not in containers]
+    if adopted:
+        inputs = _boundary_inputs(image)
+        for candidate in adopted.values():
+            kept.append(replace(candidate, mask={**candidate.mask,
+                "evidence_schema": "segmentation_detection_evidence_v1",
+                "boundary_evidence": _detection_boundary_evidence(candidate, *inputs),
+                "geometry_evidence": _detection_geometry_evidence(candidate),
+            }))
     kept.sort(key=lambda item: (item.bounding_box["y1"], item.bounding_box["x1"]))
     return SegmentationResult(kept, {**result.metadata, "contrast_components": {
         "verified": len(candidates), "selected": len(adopted),
@@ -2887,10 +3137,9 @@ def segment_album_page(
     result = _segment_album_page(image, settings, source)
     if settings.enable_classical_segmentation_fallback:
         evidence_source = source if source is not None else image
-        if settings.enable_precise_photo_crops and (
-            result.metadata.get("fallback_used") or (result.metadata.get("model_set_risk") or {}).get("risky")
-        ):
-            result = _recover_separated_contrast_prints(evidence_source, result, settings)
+        if settings.enable_precise_photo_crops:
+            risky = result.metadata.get("fallback_used") or (result.metadata.get("model_set_risk") or {}).get("risky")
+            result = _recover_separated_contrast_prints(evidence_source, result, settings, closed_rims_only=not risky)
         result = refine_album_page_result(image, result, source_image=evidence_source if settings.enable_precise_photo_crops else None)
         if settings.enable_precise_photo_crops:
             result = _refine_album_windows(evidence_source, result)
@@ -2940,6 +3189,132 @@ def segment_album_page(
         })
 
 
+def _onnx_detector(path: Path, artifact: dict, settings: Settings):
+    session = _cached_onnx_session(str(path), path.stat().st_mtime_ns)
+    input_meta = session.get_inputs()[0]
+    contract = artifact.get("input") or {}
+    height = int(input_meta.shape[2] if isinstance(input_meta.shape[2], int) else contract.get("height", 640))
+    width = int(input_meta.shape[3] if isinstance(input_meta.shape[3], int) else contract.get("width", 640))
+
+    def infer(frame: np.ndarray, *, mirrored: bool = False):
+        letterboxed, transform = _letterbox_image(frame, width, height, mirrored=mirrored)
+        tensor = letterboxed[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
+        outputs = session.run(None, {input_meta.name: tensor[np.newaxis, ...]})
+        return _parse_simple_box_outputs(outputs, frame.shape[1], frame.shape[0], settings,
+                                         input_width=width, input_height=height), transform, outputs
+
+    return session, width, height, infer
+
+
+def _layout_edges(source: np.ndarray, detections: list[SegmentationDetection]) -> list[list[float]]:
+    return [_source_side_support(source, normalized_vertices_to_pixels(_detection_polygon(d), *source.shape[1::-1]),
+                                 10., compare_exterior=True) for d in detections]
+
+
+def _flat_layout_interior(source: np.ndarray, polygon: np.ndarray) -> bool:
+    try:
+        quad, _ = quad_from_polygon(normalized_vertices_to_pixels(polygon, *source.shape[1::-1]))
+    except ValueError:
+        return False
+    x, y, w, h = cv2.boundingRect(quad)
+    x, y = max(0, x), max(0, y)
+    w, h = min(w, source.shape[1] - x), min(h, source.shape[0] - y)
+    interior = source[y + h // 8:y + 7 * h // 8, x + w // 8:x + 7 * w // 8]
+    if not interior.size:
+        return False
+    deviation = np.linalg.norm(interior.astype(np.float32) - np.median(interior, axis=(0, 1)), axis=-1)
+    return np.percentile(deviation, 90) < 19
+
+
+def _unresolved_layout_rim(source: np.ndarray, polygons: list[np.ndarray]) -> bool:
+    points = [normalized_vertices_to_pixels(p, *source.shape[1::-1]) for p in polygons]
+    substrate = estimate_page_substrate(source, points)
+    for i, contour in enumerate(points):
+        try:
+            quad, _ = quad_from_polygon(contour)
+        except ValueError:
+            continue
+        fitted, sides, reasons = refine_print_boundary(source, quad, substrate=substrate, neighbor_polygons=points[:i] + points[i+1:])
+        # A strongly measured outer stock edge contradicts a proposed ready crop on the motif.
+        if fitted is not None and not reasons and any(
+            isinstance(side, dict) and side.get("exterior_stock_band") and side.get("outward_search", {}).get("print_rim_supported")
+            and "observed_rim_lab" not in side and not side.get("matched_print_rim") for side in sides.values()
+        ):
+            return True
+    return False
+
+
+def _prefer_layout_detector(source, base, layout, base_edges, settings):
+    verified = [_detection_polygon(d) for d in _find_separated_contrast_prints(source, settings, closed_rims_only=True)]
+
+    def observations(items, edges):
+        rows = []
+        for item, sides in zip(items, edges, strict=True):
+            polygon = _detection_polygon(item)
+            support = 0.
+            if item.geometry_valid and item.mask.get("source") == "yolo_seg_mask":
+                support = .5 * (float(np.mean(sides)) + min(sides))
+                agreement = max((_proposal_overlap(polygon, p).iou for p in verified), default=0.)
+                if agreement >= .80:
+                    support = max(support, agreement)
+            rows.append((polygon, support))
+        return rows
+
+    previous = observations(base, base_edges)
+    candidate = observations(layout, _layout_edges(source, layout))
+    # Unsupported extras count against the layout, even when its other prints are well measured.
+    old_score, new_score = (sum(support - .47 for _, support in rows) for rows in (previous, candidate))
+    if candidate:
+        better = new_score > old_score + .22 and max(score for _, score in candidate) >= .55
+        preserves_prints = all(
+            any(_proposal_overlap(polygon, p).iou >= .54 for p, _ in candidate)
+            for polygon, support in previous if support >= .65
+        )
+        choose = better and preserves_prints
+    else:
+        choose = bool(base) and not verified and all(
+            item.confidence < .50 and support < .20 and _flat_layout_interior(source, polygon)
+            for item, (polygon, support) in zip(base, previous, strict=True)
+        )
+    veto = bool(choose and candidate and _unresolved_layout_rim(source, [p for p, _ in candidate]))
+    return choose and not veto, {"base_score": round(old_score, 2), "layout_score": round(new_score, 2),
+                                 "native_rim_veto": veto, "base_proposals": len(base), "layout_proposals": len(layout)}
+
+
+def _record_layout_consensus(
+    selected: list[SegmentationDetection], other: list[SegmentationDetection],
+    threshold: float, base_sha256: str, layout_sha256: str,
+) -> list[SegmentationDetection]:
+    if base_sha256 == layout_sha256:
+        return selected
+    def overlaps(item, polygon, peers):
+        return [(index, _proposal_overlap(polygon, _detection_polygon(peer))) for index, peer in enumerate(peers)
+                if _normalized_box_overlap(item.bounding_box, peer.bounding_box)[0] > 0]
+
+    updated = selected.copy()
+    for index, item in enumerate(selected):
+        if item.mask.get("source") != "yolo_seg_mask" or item.confidence < threshold or not item.geometry_valid:
+            continue
+        polygon = _detection_polygon(item)
+        if any(max(overlap.first_containment, overlap.second_containment) > .10
+               for i, overlap in overlaps(item, polygon, selected) if i != index):
+            continue
+        competing = [(i, overlap) for i, overlap in overlaps(item, polygon, other)
+                     if max(overlap.first_containment, overlap.second_containment) > .10]
+        if len(competing) != 1 or competing[0][1].iou < .95:
+            continue
+        counterpart = other[competing[0][0]]
+        if (counterpart.mask.get("source") != "yolo_seg_mask" or counterpart.confidence < threshold or not counterpart.geometry_valid
+                or any(max(overlap.first_containment, overlap.second_containment) > .10 for i, overlap in
+                       overlaps(counterpart, _detection_polygon(counterpart), other) if i != competing[0][0])):
+            continue
+        updated[index] = replace(item, mask=item.mask | {
+            "layout_consensus_polygon": counterpart.mask["polygon"],
+            "layout_consensus_models": {"base_sha256": base_sha256, "layout_sha256": layout_sha256},
+        })
+    return updated
+
+
 def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarray | None = None) -> SegmentationResult:
     model_path = Path(settings.yolo_model_path)
     inputs = None
@@ -2962,28 +3337,49 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
             import onnxruntime as ort
 
             started = perf_counter()
-            session = _cached_onnx_session(str(model_path), model_path.stat().st_mtime_ns)
-            input_meta = session.get_inputs()[0]
-            input_shape = input_meta.shape
-            registered_input = metadata.get("model_artifact", {}).get("input", {})
-            target_height = int(
-                input_shape[2] if isinstance(input_shape[2], int) else registered_input.get("height", 640)
-            )
-            target_width = int(
-                input_shape[3] if isinstance(input_shape[3], int) else registered_input.get("width", 640)
-            )
-
-            def infer(frame: np.ndarray):
-                letterboxed, transform = _letterbox_image(frame, target_width, target_height)
-                tensor = letterboxed[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
-                outputs = session.run(None, {input_meta.name: tensor[np.newaxis, ...]})
-                detections = _parse_simple_box_outputs(
-                    outputs, frame.shape[1], frame.shape[0], settings,
-                    input_width=target_width, input_height=target_height,
-                )
-                return detections, transform, outputs
-
+            base_artifact = metadata.get("model_artifact", {})
+            session, target_width, target_height, infer = _onnx_detector(model_path, base_artifact, settings)
             detections, transform, outputs = infer(image)
+            inputs = _boundary_inputs(image) if detections else None
+            model_evidence = {i: _detection_boundary_evidence(d, *inputs) for i, d in enumerate(detections)}
+            risk_reasons = _model_set_risk_reasons(detections, settings, model_evidence)
+            deskew_enabled = settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback
+            layout_name = base_artifact.get("layout_refiner")
+            if layout_name and deskew_enabled and len(detections) < 12:
+                route = {"selected": False, "base_sha256": base_artifact["sha256"]}
+                optical_source = source if source is not None else image
+                try:
+                    base_edges = _layout_edges(optical_source, detections)
+                    competing = any(_normalized_box_overlap(a.bounding_box, b.bounding_box)[0] >= .18
+                                    for a, b in combinations(detections, 2))
+                    trusted_edges = all(min(edges) >= .55 and np.median(edges) >= .75 for edges in base_edges)
+                    if competing or risk_reasons or not trusted_edges:
+                        metadata["layout_inference"] = route
+                        layout_path = settings.model_manifest_path.parent / layout_name
+                        artifact = verify_model_artifact(layout_path, settings.model_manifest_path, model_id=layout_name)
+                        layout_detector = _onnx_detector(layout_path, artifact, settings)
+                        alternatives, view, tensors = layout_detector[3](image)
+                        selected, comparison = _prefer_layout_detector(
+                            optical_source, detections, alternatives, base_edges, settings,
+                        )
+                        route.update(comparison, model_sha256=artifact["sha256"])
+                        confirmed = _record_layout_consensus(
+                            alternatives if selected else detections, detections if selected else alternatives,
+                            settings.yolo_confidence_threshold, base_artifact["sha256"], artifact["sha256"],
+                        )
+                        if selected:
+                            if inputs is None and alternatives:
+                                inputs = _boundary_inputs(image)
+                            evidence = {i: _detection_boundary_evidence(d, *inputs) for i, d in enumerate(alternatives)}
+                            reasons = _model_set_risk_reasons(alternatives, settings, evidence)
+                            session, target_width, target_height, infer = layout_detector
+                            transform, outputs = view, tensors
+                            model_evidence, risk_reasons = evidence, reasons
+                            metadata.update(model_path=str(layout_path), model_artifact=artifact)
+                            route["selected"] = True
+                        detections = confirmed
+                except Exception as exc:
+                    metadata["layout_inference"] = route | {"error": str(exc) or type(exc).__name__}
             model_time_ms = round((perf_counter() - started) * 1000, 2)
             cache_info = _cached_onnx_session.cache_info()
             metadata.update(
@@ -3005,13 +3401,7 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                     "fallback_used": False,
                 }
             )
-            deskew_enabled = settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback
             if detections or deskew_enabled:
-                inputs = _boundary_inputs(image) if detections else None
-                model_evidence = {
-                    index: _detection_boundary_evidence(detection, *inputs) for index, detection in enumerate(detections)
-                } if inputs is not None else {}
-                risk_reasons = _model_set_risk_reasons(detections, settings, model_evidence)
                 metadata["model_set_risk"] = {
                     "risky": bool(risk_reasons),
                     "reasons": risk_reasons,
@@ -3074,6 +3464,20 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
                             model_evidence[len(detections)] = _detection_boundary_evidence(gap_print, *inputs)
                             detections.append(gap_print)
                             metadata["gap_inference"] = {"selected": 1}
+                if deskew_enabled and len(detections) < 16:
+                    try:
+                        repeated, confirmed = _check_mirrored_view(
+                            source if source is not None else image, detections, infer(image, mirrored=True)[0], settings,
+                        )
+                        added = len(repeated) - len(detections)
+                        if added and inputs is None:
+                            inputs = _boundary_inputs(image)
+                        model_evidence.update({i: _detection_boundary_evidence(repeated[i], *inputs)
+                                               for i in range(len(detections), len(repeated))})
+                        detections = repeated
+                        metadata["mirrored_inference"] = {"confirmed": confirmed, "added": added}
+                    except Exception as exc:
+                        metadata["mirrored_inference"] = {"error": str(exc) or type(exc).__name__}
                 if detections and settings.enable_classical_segmentation_fallback and risk_reasons and not dense_small_prints:
                     fallback = detect_photos_classical(image, max_line_refinement_pixels=line_budget)
                     merged, fusion = fuse_candidate_evidence(

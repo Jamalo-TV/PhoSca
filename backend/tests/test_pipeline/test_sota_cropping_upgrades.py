@@ -9,6 +9,7 @@ from app.pipeline.edge_ownership import PageMeasurementCache, cache_peer_optical
 from app.pipeline.enhancement import _blend_cutout_lightness, _filter_cutout_lab, normalize_bgr_uint8, prepare_for_cutout
 from app.pipeline.geometry import normalized_vertices_to_pixels
 from app.pipeline.perspective import correct_photo_crop
+from app.pipeline.print_edges import refine_print_boundary
 from app.pipeline.segmentation_filter import paper_and_edge_rejection_reasons
 
 
@@ -154,3 +155,17 @@ def test_local_neutral_paper_rejection_filters_blank_label_beside_real_photo() -
     reasons = paper_and_edge_rejection_reasons(page, [photo_poly, blank_poly], source_image=page)
     assert 0 not in reasons
     assert reasons.get(1) == "paper_colored_region"
+
+
+def test_corroborated_faint_stock_edge_keeps_the_full_paper_margin() -> None:
+    from app.evaluation.crop_fixtures import _photograph
+
+    page = np.full((492, 612, 3), (222, 228, 231), np.uint8)
+    page[107:378, 120:492] = (228, 234, 237)
+    page[119:366, 132:480] = _photograph(247, 348, np.random.default_rng(429), white=False)
+    rotation = cv2.getRotationMatrix2D((306, 246), 1.6, 1)
+    page = cv2.warpAffine(page, rotation, (612, 492), borderMode=cv2.BORDER_REPLICATE)
+    truth = cv2.transform(np.float32([[[120, 107], [491, 107], [491, 377], [120, 377]]]), rotation)[0]
+    recovered, _, reasons = refine_print_boundary(page, truth, substrate=estimate_page_substrate(page, [truth]))
+    assert not reasons
+    assert recovered is not None and np.max(np.linalg.norm(recovered - truth, axis=1)) < 1

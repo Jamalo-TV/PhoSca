@@ -179,6 +179,7 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
         {draft && lensEnabled && ratio && <PageLens imageRef={imageRef} point={inspectionPoint || draft.points[activeCorner]} />}
       </div>;
   const tools = <div className="ps-check-tools">
+        {page.quality_note && !draft && <p>{page.quality_note}</p>}
         {!inline && <h3>{draft ? (draft.isNew ? "Mark a photo" : "Adjust the edges") : page.state === "check" ? "Check this page" : canEdit ? "Photos on this page" : "Original page"}</h3>}
         {(!inline || draft || page.state === "check") && <p>{draft ? copy("Move the four corners to the edges of the photo. You can drag them or use the arrow keys.", "Ziehe die vier Ecken oder verschiebe sie mit den Pfeiltasten.") :
           inline ? page.edits_to_confirm ? "Prüfe alle Zuschnitte dieser Seite und gib sie anschließend frei." :

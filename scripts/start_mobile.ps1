@@ -32,7 +32,8 @@ function Test-Port([int]$Port) {
     return [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
 }
 
-if (-not (Test-Path $env:YOLO_MODEL_PATH)) {
+if (-not (Test-Path -LiteralPath $env:YOLO_MODEL_PATH -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $models "bundled/yolov8-seg-album.onnx") -PathType Leaf)) {
     Write-Warning "Segmentierungsmodell fehlt. Die Erkennung verwendet Bildkanten und ist weniger genau."
 }
 
