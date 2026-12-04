@@ -474,7 +474,8 @@ def test_paper_lines_clear_only_the_verified_asset_and_preserve_content_warnings
     from app.services.library import _supported_source_crop
 
     manifest = Path(__file__).resolve().parents[3] / "models" / "manifest.json"
-    settings = Settings(MODEL_MANIFEST_PATH=manifest, ENABLE_PRECISE_PHOTO_CROPS=True)
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost",
+                        MODEL_MANIFEST_PATH=manifest, ENABLE_PRECISE_PHOTO_CROPS=True)
     path = tmp_path / "saved.jpg"
     path.write_bytes(Path("data/golden_fixtures/page_04.jpg").read_bytes())
     quad = [{"x": x, "y": y} for x, y in ((.1, .1), (.8, .1), (.8, .7), (.1, .7))]
