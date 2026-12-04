@@ -79,6 +79,63 @@ def _paper_reference(lab: np.ndarray) -> np.ndarray | None:
     return paper if nearby.mean() >= 0.50 else None
 
 
+def _separate_form_text(components: np.ndarray, top: float, bottom: float, width: int) -> bool:
+    letters = [(x, y + h, w, h) for x, y, w, h, area in components
+               if (y > bottom + 3 or y + h < top - 3) and 3 <= h <= 17
+               and 1 <= w <= 3.5 * h and 4 <= area <= .92 * w * h]
+    if not 4 <= len(letters) <= 500:
+        return False
+    for _, baseline, _, height in letters:
+        row = [box for box in letters if abs(box[1] - baseline) <= 2 and .6 * height <= box[3] <= 1.65 * height]
+        if len(row) >= 4 and max(box[0] + box[2] for box in row) - min(box[0] for box in row) >= .18 * width:
+            return True
+    return False
+
+
+def _blank_form_fields(ink: np.ndarray) -> bool:
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, 67), np.uint8))
+    strokes = [box for box in cv2.connectedComponentsWithStats(lines)[2][1:]
+               if box[2] >= .49 * ink.shape[1] and box[3] <= 4 and box[4] >= .65 * box[2] * box[3]]
+    if len(strokes) < 3:
+        return False
+    components = cv2.connectedComponentsWithStats(ink)[2][1:]
+    for x, _, w, _, _ in strokes:
+        centers = sorted(y + h / 2 for left, y, width, h, _ in strokes
+                         if abs(left - x) <= 10 and abs(left + width - x - w) <= 12)
+        for top, middle, bottom in zip(centers, centers[1:], centers[2:]):
+            gaps = (middle - top, bottom - middle)
+            if min(gaps) < 9 or max(gaps) > 1.16 * min(gaps):
+                continue
+            areas = [ink[int(a) + 4:int(b) - 3, x + 4:x + w - 4] for a, b in ((top, middle), (middle, bottom))]
+            if (all(area.size and area.mean() < .018 for area in areas)
+                    and _separate_form_text(components, top, bottom, ink.shape[1])):
+                return True
+    return False
+
+
+def is_blank_ruled_form(image: np.ndarray, polygon: np.ndarray) -> bool:
+    """Recognize blank printed fields and a separate text line on the same piece of paper."""
+    try:
+        quad, fit = quad_from_polygon(normalized_vertices_to_pixels(polygon, *image.shape[1::-1]))
+    except ValueError:
+        return False
+    if fit == "minimum_area_rect" or np.min(np.linalg.norm(quad - np.roll(quad, 1, axis=0), axis=1)) < 64:
+        return False
+    target = np.float32([[0, 0], [255, 0], [255, 255], [0, 255]])
+    patch = cv2.warpPerspective(image, cv2.getPerspectiveTransform(quad, target), (256, 256))[7:-7, 7:-7]
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    paper = np.median(gray)
+    if paper < 110 or np.mean(np.abs(gray.astype(np.int16) - paper) <= 13) < .77:
+        return False
+    # Preserve material with a separate image, even if most of its margin is blank or ruled.
+    stock = np.median(patch.reshape(-1, 3), axis=0)
+    printed = np.uint8(np.max(np.abs(patch.astype(np.int16) - stock), axis=2) > 24)
+    if cv2.boxFilter(printed, cv2.CV_32F, (28, 28)).max() > .67:
+        return False
+    ink = np.uint8(gray < paper - 25)
+    return _blank_form_fields(ink) or _blank_form_fields(np.ascontiguousarray(ink.T))
+
+
 def _continuous_capture_surface(source: np.ndarray, start: float, end: float, depth: float) -> bool:
     """Is the proposed top strip part of a longer material edge crossing its free end?"""
     height, width = source.shape[:2]

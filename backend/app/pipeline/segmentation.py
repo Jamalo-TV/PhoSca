@@ -32,6 +32,7 @@ from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
     SOURCE_CONTOUR_REVISION,
+    is_blank_ruled_form,
     only_backing_outside_print,
     paper_and_edge_rejection_reasons,
     paper_around_nested_print,
@@ -3383,8 +3384,15 @@ def segment_album_page(
     model_path = settings.visible_mask_model_path
     if not settings.enable_precise_photo_crops:
         return result
+    original = source if source is not None else image
+    forms = {index: detection.mask["polygon"] for index, detection in enumerate(result.detections)
+             if detection.geometry_valid and detection.mask.get("polygon")
+             and is_blank_ruled_form(original, _detection_polygon(detection))}
+    if forms:
+        result = SegmentationResult([d for index, d in enumerate(result.detections) if index not in forms],
+                                    {**result.metadata, "ruled_form_rejections": forms})
     if model_path is None:
-        return _refine_source_contours(source if source is not None else image, result, settings, protected_regions)
+        return _refine_source_contours(original, result, settings, protected_regions)
 
     from app.pipeline.visible_mask_refinement import UnresolvedMaskOwnership, refine_visible_masks, resolve_mask_ownership
 
