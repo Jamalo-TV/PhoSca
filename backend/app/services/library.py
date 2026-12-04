@@ -226,7 +226,22 @@ def _supported_source_crop(
             and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
         return True
     if chromatic:
-        return False
+        score = mask.get("transformer_proposal_confidence")
+        mount_reasons = allowed | {"chromatic_mount_boundary_needs_review", "PRINT_CORNERS_UNCERTAIN",
+                                   "PRINT_BOUNDARY_UNSUPPORTED", "PRINT_BOUNDARY_AMBIGUOUS", "PRINT_EDGE_CONFIRMATION_REQUIRED"}
+        return bool(
+            transformer_verified and near_flat and mask.get("detector_source") == "chromatic_mount"
+            and not mask.get("transformer_ownership_conflict") and neighbor_quads is not None
+            and type(score) in (int, float) and .90 <= score <= 1
+            and not reasons - mount_reasons and _outline_iou(mask.get("proposal_polygon"), fitted) >= .97
+            and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .95
+            and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
+                    and (edge.get("corner_support") or 0) >= .50 for edge in sides)
+            and sum((edge.get("corner_support") or 0) >= .70 for edge in sides) >= 3
+            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+                                         correction["untrimmed_path"], neighbor_quads, max_neighbor_overlap=.03)
+            and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"
+        )
     independent = (
         proposal_iou >= .90 and _outline_iou(mask.get("corroborated_print_polygon"), fitted) >= .97
         and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3

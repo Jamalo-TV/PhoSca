@@ -69,7 +69,7 @@ def test_transformer_calibration_binds_both_artifacts_and_base(tmp_path):
                         ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=True, REQUIRE_REGISTERED_MODELS=True)
     profile = crop_validation_profile(settings)
     verified = verify_model_artifact(graph, manifest)
-    receipt = {"revision": 1, "base_sha256": sha256(base), "model_sha256": verified["sha256"],
+    receipt = {"revision": 2, "base_sha256": sha256(base), "model_sha256": verified["sha256"],
                "external_data_sha256": verified["external_data_sha256"]}
     assert transformer_run_matches(profile, {"transformer_inference": receipt}, sha256(base))
     assert not transformer_run_matches(profile, {}, sha256(base))

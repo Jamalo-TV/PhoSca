@@ -38,11 +38,12 @@ def test_verified_transformer_adds_print_and_preserves_failure_fallback(tmp_path
     routed = seg._route_transformer_prints(page, result, settings)
     route = routed.metadata["transformer_inference"]
     assert (route["model_sha256"], route["external_data_sha256"]) == (graph_hash, weights_hash)
-    assert sessions[0][-1] == weights_hash
+    assert sessions[0][-1] == (graph_hash, weights_hash)
     assert route["retained_base_outlines"] == 1 and route["selected"] == 2
     assert [item.mask["source"] for item in routed.detections] == ["yolo_seg_mask", "rf_detr_mask"]
     assert routed.detections[1].mask["detector_source"] == "rf_detr_onnx"
     assert routed.detections[0].mask["transformer_peer_polygon"] == d.mask["polygon"]
+    assert routed.detections[0].confidence == .94 and routed.detections[0].mask["transformer_proposal_confidence"] == .90
     assert "transformer_peer_polygon" not in routed.detections[1].mask
     assert routed.detections[0].mask["visible_polygon"] == d.mask["visible_polygon"]
     assert routed.detections[1].mask["visible_polygon"] == seg._normalized_polygon(second, 401, 301)
@@ -69,6 +70,11 @@ def test_verified_transformer_adds_print_and_preserves_failure_fallback(tmp_path
     failed = seg._route_transformer_prints(page, result, settings)
     assert failed.detections == result.detections and "hash mismatch" in failed.metadata["transformer_inference"]["error"]
     assert "model_sha256" not in result.metadata["transformer_inference"]
+    manifest.write_text(json.dumps({"models": {path.name: {"license": "test", "sha256": graph_hash}}}))
+    calls = len(sessions)
+    failed = seg._route_transformer_prints(page, result, settings)
+    assert failed.detections == result.detections and "external weights digest" in failed.metadata["transformer_inference"]["error"]
+    assert len(sessions) == calls
 
 
 def test_transformer_refinement_cannot_replace_whole_stock_with_inner_motif(monkeypatch):

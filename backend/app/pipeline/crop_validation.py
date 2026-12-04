@@ -50,7 +50,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         name = layout_refiner_name(entry, "transformer_detector")
         if name and name != settings.yolo_model_path.name:
             path = settings.model_manifest_path.parent / name
-            transformer = {"revision": 1, "model_sha256": _optional_hash(path),
+            transformer = {"revision": 2, "model_sha256": _optional_hash(path),
                            "external_data_sha256": _optional_hash(path.with_suffix(".weights"))}
     return {
         "pipeline_version": settings.pipeline_version,

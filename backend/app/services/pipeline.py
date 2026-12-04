@@ -609,7 +609,10 @@ async def perspective_correction_task_logic(
         )
         if footprint:
             correction_metadata["source_footprint"] = footprint
-        if photo.segmentation_mask.get("transformer_peer_polygon"):
+        mask = photo.segmentation_mask
+        matched_mount = (mask.get("source") == "chromatic_mount_boundary" and mask.get("detector_source") == "chromatic_mount"
+                         and mask.get("proposal_polygon") and mask.get("transformer_proposal_polygon"))
+        if mask.get("transformer_peer_polygon") or matched_mount:
             correction_metadata["transformer_crop_receipt"] = crop_asset_receipt(
                 full_mode, photo.page.file_hash_sha256, untrimmed_asset.content_sha256,
             )

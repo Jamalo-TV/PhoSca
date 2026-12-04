@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from app.pipeline.rf_detr import infer_print_masks
+from app.pipeline.rf_detr import _model_pixels, infer_print_masks
 
 
 def test_rf_detr_stretches_rgb_and_decodes_foreground_mask_in_source_coordinates():
@@ -40,3 +40,9 @@ def test_rf_detr_rejects_incompatible_outputs():
     session.run.return_value = np.zeros((1, 100, 80)), np.zeros((1, 100, 4, 4))
     with pytest.raises(ValueError, match="output shape"):
         infer_print_masks(session, np.zeros((20, 40, 3), np.uint8), .5)
+
+
+def test_large_scan_resizes_without_casting_the_entire_scan_to_float():
+    image = np.random.default_rng(81).integers(0, 256, (2301, 3501, 3), dtype=np.uint8)
+    reference = cv2.resize(image.astype(np.float32), (480, 480), interpolation=cv2.INTER_LINEAR)
+    np.testing.assert_allclose(_model_pixels(image, 480), reference, atol=5e-5, rtol=0)

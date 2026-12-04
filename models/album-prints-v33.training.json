@@ -1,0 +1,45 @@
+{
+  "architecture": "RFDETRSegSmall",
+  "training_library": "rfdetr 1.12.1",
+  "pretrained_sha256": "6de3da31b2572cac214a1c76cce4a92a13966d56390ac2b3a3de9a8dc2b2bca3",
+  "classes": ["physical photographic print"],
+  "input_resolution": 480,
+  "batch_size": 4,
+  "gradient_accumulation_steps": 2,
+  "multi_scale": false,
+  "stages": [
+    {
+      "epochs": 18,
+      "seed": 3301,
+      "learning_rate": 0.0001,
+      "encoder_learning_rate": 0.00006,
+      "warmup_epochs": 1,
+      "training_pages": 253,
+      "training_instances": 911,
+      "coco_annotations_sha256": "c5b8c0c54d666472e80e24826cef7cadd8d9b99de691f77c831caa1e60952b0f",
+      "checkpoint_sha256": "d05846fc2eb69bcb2a7bdafa9018ad571d39312d2f2ae87b8a3450e70751a621"
+    },
+    {
+      "epochs": 10,
+      "seed": 3303,
+      "learning_rate": 0.00005,
+      "encoder_learning_rate": 0.00002,
+      "warmup_epochs": 0.5,
+      "training_pages": 434,
+      "training_instances": 1504,
+      "coco_annotations_sha256": "f8e61e4696829b6690e0ad368b49a776b1d25a3507d01e152934517f01a6928e",
+      "checkpoint_sha256": "18683e388603043cde86e7a85ed27c0e39732451438343624ee36b52a82e1573"
+    }
+  ],
+  "validation": {
+    "pages": 48,
+    "instances": 186,
+    "coco_annotations_sha256": "708d40300d90b209a512ac24f57d11afbbcfe0502ff7c81944871f0f09640190"
+  },
+  "export": {
+    "opset": 17,
+    "weights": "FP32 with standard ONNX external data",
+    "desktop_onnxruntime_cpu": "1.32.0",
+    "minimum_matched_mask_iou_against_pytorch": 0.999898
+  }
+}

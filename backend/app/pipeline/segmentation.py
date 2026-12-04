@@ -102,7 +102,7 @@ class _LetterboxTransform:
 
 
 @lru_cache(maxsize=4)
-def _cached_onnx_session(model_path: str, modified_ns: int, external_data_sha256: str | None = None):
+def _cached_onnx_session(model_path: str, modified_ns: int, artifact_hashes: tuple[str, str] | None = None):
     import onnxruntime as ort
 
     available = set(ort.get_available_providers())
@@ -3206,10 +3206,15 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         path = settings.model_manifest_path.parent / route["name"]
         artifact = verify_model_artifact(path, settings.model_manifest_path, model_id=path.name)
         weights = artifact.get("external_data_sha256")
+        if not weights:
+            raise ValueError("Transformer manifest is missing its external weights digest")
         route.update(model_sha256=artifact["sha256"], external_data_sha256=weights)
-        session = _cached_onnx_session(str(path.resolve()), path.stat().st_mtime_ns, weights)
+        started = perf_counter()
+        session = _cached_onnx_session(str(path.resolve()), path.stat().st_mtime_ns, (artifact["sha256"], weights))
         predictions = infer_print_masks(session, image, max(.50, settings.yolo_proposal_threshold))
         height, width = image.shape[:2]
+        route["inference_time_ms"] = round((perf_counter() - started) * 1000, 2)
+        metadata["model_time_ms"] = round((metadata.get("model_time_ms") or 0) + route["inference_time_ms"], 2)
         seeds, scores, contours = [], [], []
         for score, contour in predictions:
             if len(contour) < 4:
@@ -3228,6 +3233,7 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                 _proposal_overlap(_detection_polygon(d), _detection_polygon(p)).iou >= .95 for p in physical
             )]
             route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
+            metadata["model"] = "album_transformer_ensemble_onnx"
             return SegmentationResult(fallback, metadata)
         fitted = _transformer_native_quads(image, seeds, strict=True)
         old, base_seeds = [], []
@@ -3280,6 +3286,7 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                 d = replace(d, mask=d.mask | {"visible_polygon": _normalized_polygon(contours[i], width, height)})
             chosen = d.mask["polygon"]
             mask = d.mask | {"transformer_proposal_polygon": _normalized_polygon(seed, width, height),
+                             "transformer_proposal_confidence": float(score),
                              "transformer_selected_polygon": chosen}
             if peer is not None:
                 mask["transformer_peer_polygon"] = peer
@@ -3293,6 +3300,7 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         selected.sort(key=lambda d: (d.bounding_box["y1"], d.bounding_box["x1"]))
         route.update(proposals=len(predictions), selected=len(selected), retained_base_outlines=retained,
                      rejected_paper_or_edge=list(removed.values()))
+        metadata["model"] = "album_transformer_ensemble_onnx"
         return SegmentationResult(selected, metadata)
     except Exception as exc:
         route["error"] = str(exc) or type(exc).__name__
@@ -3512,7 +3520,7 @@ def _segment_album_page(image: np.ndarray, settings: Settings, source: np.ndarra
             base_artifact = metadata.get("model_artifact", {})
             if (settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback
                     and base_artifact.get("transformer_detector")):
-                metadata["transformer_inference"] = {"revision": 1, "name": base_artifact["transformer_detector"],
+                metadata["transformer_inference"] = {"revision": 2, "name": base_artifact["transformer_detector"],
                                                      "base_sha256": base_artifact["sha256"]}
             session, target_width, target_height, infer = _onnx_detector(model_path, base_artifact, settings)
             detections, transform, outputs = infer(image)

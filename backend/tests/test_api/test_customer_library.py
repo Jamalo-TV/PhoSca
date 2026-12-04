@@ -401,6 +401,70 @@ def test_chromatic_source_receipt_checks_current_neighbors_warp_and_jpeg(tmp_pat
     assert not approved()
 
 
+def test_chromatic_mount_requires_verified_raw_mask_optical_corners_and_the_same_export(tmp_path):
+    from hashlib import sha256
+    import cv2
+    import numpy as np
+    from app.config import Settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.pipeline.source_footprint import crop_asset_receipt
+    from app.services.library import _supported_source_crop
+
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+    path = tmp_path / "mounted.jpg"
+    scene = cv2.resize(np.random.default_rng(17).integers(10, 245, (54, 92), dtype=np.uint8),
+                       (195, 130), interpolation=cv2.INTER_CUBIC)
+    assert cv2.imwrite(str(path), scene)
+    source_hash, jpeg_hash = "c" * 64, sha256(path.read_bytes()).hexdigest()
+    quad = [{"x": x, "y": y} for x, y in ((.05, .1), (.55, .1), (.55, .6), (.05, .6))]
+    full = {"status": "review_needed", "reason_codes": ["PRINT_BOUNDARY_AMBIGUOUS"], "warp_quad": quad,
+            "shape": {"width": 195, "height": 130}, "page_to_output": [[1, 0, -20], [0, 1, -26], [0, 0, 1]]}
+    sides = {side: {"support": .90, "corner_support": .90, "ambiguous": False} for side in ("top", "right", "bottom", "left")}
+    sides["left"]["corner_support"] = .52
+    correction = {"status": "completed", "untrimmed_path": str(path), "crop_modes": {"full_print": full},
+                  "quad_validation": {"local_scale_variation": 1.02}, "protected_regions": {"passed": True},
+                  "boundary_refinement": sides, "transformer_crop_receipt": crop_asset_receipt(full, source_hash, jpeg_hash)}
+    mask = {"source": "chromatic_mount_boundary", "detector_source": "chromatic_mount", "polygon": quad,
+            "proposal_polygon": quad, "transformer_proposal_polygon": quad, "transformer_proposal_confidence": .95}
+    photo = ExtractedPhoto(storage_path=str(path), geometry_valid=True, status=PhotoStatus.review_needed,
+                           segmentation_confidence=.70, segmentation_mask=mask,
+                           enhancement_applied={"correction": correction, "segmentation_review_reasons": ["chromatic_mount_boundary_needs_review"]})
+
+    def eligible(*neighbors, verified=True):
+        return _supported_source_crop(photo, settings, page_hash=source_hash, neighbor_quads=list(neighbors),
+                                      transformer_verified=verified)
+
+    assert eligible()
+    assert not eligible(verified=False)
+    shifted = [{**p, "x": p["x"] + .06} for p in quad]
+    for field, altered in (("transformer_proposal_confidence", .89), ("transformer_proposal_confidence", None),
+                           ("detector_source", "other"), ("proposal_polygon", shifted), ("transformer_proposal_polygon", shifted),
+                           ("transformer_ownership_conflict", True)):
+        photo.segmentation_mask = mask | {field: altered}
+        assert not eligible()
+    photo.segmentation_mask = mask
+    # A nearby photo contains 5% of this crop. That material is enough to withhold a release via this route.
+    neighbor = [{**p, "x": p["x"] + .475} for p in quad]
+    assert not eligible(neighbor)
+    assert eligible([{**p, "x": min(1, p["x"] + .55)} for p in quad])
+    for field, altered in (("support", .79), ("corner_support", .65), ("ambiguous", True)):
+        old = sides["top"][field]
+        sides["top"][field] = altered
+        assert not eligible()
+        sides["top"][field] = old
+    full["reason_codes"].append("PRINT_POSSIBLY_OCCLUDED")
+    assert not eligible()
+    full["reason_codes"].pop()
+    correction["quad_validation"]["local_scale_variation"] = 1.2
+    assert not eligible()
+    correction["quad_validation"]["local_scale_variation"] = 1.02
+    full["page_to_output"][0][2] += 3
+    assert not eligible()
+    full["page_to_output"][0][2] -= 3
+    assert cv2.imwrite(str(path), cv2.flip(scene, 1))
+    assert not eligible()
+
+
 def test_missing_opposite_paper_rims_with_uncertain_image_geometry(tmp_path):
     import cv2
     import numpy as np

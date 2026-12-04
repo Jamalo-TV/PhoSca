@@ -75,7 +75,9 @@ def _jpeg_hash(path: Path, modified_ns: int, size: int) -> str:
     return sha256_file(path)
 
 
-def matches_source_footprint(receipt: dict, mode: dict, source_hash: str | None, path: str, neighbors: list) -> bool:
+def matches_source_footprint(
+    receipt: dict, mode: dict, source_hash: str | None, path: str, neighbors: list, *, max_neighbor_overlap: float = .10,
+) -> bool:
     if (not isinstance(receipt, dict) or receipt.get("revision") != 1 or not is_sha256(source_hash)
             or not mode.get("page_to_output") or not mode.get("shape")):
         return False
@@ -92,7 +94,7 @@ def matches_source_footprint(receipt: dict, mode: dict, source_hash: str | None,
         if np.any(points.max(axis=0) < peer.min(axis=0)) or np.any(peer.max(axis=0) < points.min(axis=0)):
             continue
         overlap = normalized_polygon_overlap(points, peer)
-        if max(overlap.first_containment, overlap.second_containment) >= .10:
+        if max(overlap.first_containment, overlap.second_containment) >= max_neighbor_overlap:
             return False
     try:
         jpeg = Path(path)

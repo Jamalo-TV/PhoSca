@@ -52,7 +52,7 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
     expected_hash = record.get("sha256")
     if not isinstance(expected_hash, str) or len(expected_hash) != 64:
         raise ModelArtifactError(f"model artifact lacks a SHA-256: {identifier}")
-    actual_hash = artifact_digest(model_path)
+    actual_hash = sha256(model_path)
     if actual_hash.lower() != expected_hash.lower():
         raise ModelArtifactError(f"model artifact hash mismatch: {identifier}")
     if not record.get("license"):
@@ -64,7 +64,7 @@ def verify_model_artifact(model_path: Path, manifest_path: Path, *, model_id: st
             verified[field] = companion
     if "external_data_sha256" in record:
         shard = model_path.with_suffix(".weights")
-        if not shard.is_file() or artifact_digest(shard) != record["external_data_sha256"]:
+        if not shard.is_file() or sha256(shard) != record["external_data_sha256"]:
             raise ModelArtifactError(f"external weights missing or hash mismatch: {shard.name}")
         verified["external_data_sha256"] = record["external_data_sha256"]
     return verified
