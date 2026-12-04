@@ -387,6 +387,14 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert _supported_source_crop(photo, settings, route)
     full["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
     assert not _supported_source_crop(photo, settings, route)
+    full["reason_codes"].pop()
+    paper[:] = 237
+    cv2.putText(paper, "1974", (32, 150), cv2.FONT_HERSHEY_SIMPLEX, 2.7, (65, 65, 65), 3, cv2.LINE_AA)
+    assert cv2.imwrite(path, paper)
+    metadata["correction"]["transformer_crop_receipt"] = crop_asset_receipt(full, "a"*64, sha256(Path(path)))
+    from app.services.library import _source_content
+    assert _source_content(path, full["shape"]) == "caption"
+    assert not _supported_source_crop(photo, settings, page_hash="a"*64, neighbor_quads=[], transformer_verified=True)
 
 
 @pytest.mark.parametrize("receipt_field", ["transformer_crop_receipt", "source_footprint"])

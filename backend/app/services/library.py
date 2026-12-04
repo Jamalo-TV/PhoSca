@@ -124,13 +124,13 @@ def _jpeg_content(path: Path, modified_ns: int, size: int, expected_size: tuple[
             _, _, components, _ = cv2.connectedComponentsWithStats(ink)
             for boxes, across, down in ((components[1:], width, height),
                                         (components[1:, [1, 0, 3, 2, 4]], height, width)):
-                glyphs = [part for part in boxes if part[4] >= 3 and 2 <= part[3] <= .20 * down
+                glyphs = [part for part in boxes if part[4] >= 3 and 2 <= part[3] <= .25 * down
                           and part[2] <= .52 * across and part[2] <= 12 * part[3]]
                 if not 3 <= len(glyphs) <= 500 or sum(part[4] for part in glyphs) < .90 * ink.sum():
                     continue
                 for part in glyphs:
                     baseline = part[1] + part[3]
-                    line = [g for g in glyphs if abs(g[1] + g[3] - baseline) <= .40 * max(g[3], part[3])]
+                    line = [g for g in glyphs if abs(g[1] + g[3] - baseline) <= .55 * max(g[3], part[3])]
                     if len(line) >= 3 and max(g[0] + g[2] for g in line) - min(g[0] for g in line) >= .22 * across:
                         return "caption"
     histogram = np.bincount((core // 16).ravel(), minlength=16)
@@ -307,8 +307,8 @@ def _supported_source_crop(
                  or full.get("reason_codes") in (["PRINT_ASPECT_UNCERTAIN"], ["PRINT_ASPECT_REFERENCE_REVIEW"]))
             and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
                     and (edge.get("corner_support") or 0) >= .65 for edge in sides))
-    return consensus or ((independent or mirrored or measured)
-                         and _source_content(correction["untrimmed_path"], full.get("shape") or {}) not in {"caption", "unavailable"})
+    return ((consensus or independent or mirrored or measured)
+            and _source_content(correction["untrimmed_path"], full.get("shape") or {}) not in {"caption", "unavailable"})
 
 
 def _bind_review_files(page: Page, photos: list[ExtractedPhoto], items: list[dict]) -> str | None:
