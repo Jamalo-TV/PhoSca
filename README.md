@@ -114,11 +114,12 @@ map in the stored file.
 
 ## ML Models
 
-PhoSca combines a local RF-DETR print segmenter with its existing album detectors. It measures paper edges on the original scan and checks the saved JPEG before clearing a crop for use. In a held-out customer evaluation, 69 of 97 prints had a saved crop with at least 90% overlap. Difficult pages still require review. [Crop accuracy and evaluation](docs/CROP_V33_EVALUATION.md)
+PhoSca runs local RF-DETR models for archival scans and camera captures. When the archival detector outlines a whole album leaf, a second pass can recover the individual prints. PhoSca measures paper edges on the original scan and checks the saved JPEG. On held-out customer scans, 72 of 97 prints had a saved crop with at least 90% overlap with the outer paper. All 21 outlined pages still requested operator review. [Crop accuracy and evaluation](docs/CROP_CAMERA_EVALUATION.md)
 
 - `models/bundled/yolov8-seg-album.onnx` (default detector, also supported at the existing `models/yolov8-seg-album.onnx` installation path)
 - `models/album-layout-v32.onnx` (album layout detector)
 - `models/album-prints-v33.onnx` and `models/album-prints-v33.weights` (RF-DETR print segmenter and its external weights, kept together)
+- `models/album-prints-camera.onnx` and `models/album-prints-camera.weights` (RF-DETR segmenter for camera captures, kept together)
 - `models/photo-orientation.onnx` (optional 0/90/180/270 classifier)
 - `models/paddleocr/`
 
