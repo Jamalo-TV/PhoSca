@@ -127,7 +127,8 @@ def crop_validation_profile(settings: Settings) -> dict:
 
 def segmentation_matches_crop_profile(settings: Settings, segmentation: dict) -> bool:
     expected = crop_validation_profile(settings)
-    if segmentation_inference_error(segmentation) or segmentation.get("validation_profile") != expected:
+    if (segmentation_inference_error(segmentation) or segmentation.get("validation_profile") != expected
+            or (segmentation.get("transformer_inference") or {}).get("reference_target_print")):
         return False
     if (segmentation.get("layout_inference") or {}).get("selected"):
         if not _layout_run_matches(expected, segmentation, _optional_hash(settings.yolo_model_path)):

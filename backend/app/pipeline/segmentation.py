@@ -28,6 +28,7 @@ from app.pipeline.print_edges import (
 )
 from app.pipeline.print_gaps import measured_gap_prints
 from app.pipeline.quality import evaluate_segmentation_geometry
+from app.pipeline.reference_target import reference_print_outline
 from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
@@ -3277,15 +3278,32 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
             except Exception as exc:  # A failed optional view must preserve the full-page detections.
                 recovery["error"] = str(exc) or type(exc).__name__
         peers = []
+        reference_detection = None
         if route.get("outline_detector"):
             try:
                 outlines, route["outline_inference"] = _registered_print_masks(image, settings, route["outline_detector"])
                 peers = [quad for _, _, quad in outlines]
+                if (len(outlines) == 1 and outlines[0][0] >= .85
+                        and (len(predictions) == 1 or (not predictions and len(result.detections) <= 1))):
+                    primary = predictions[0][2] if predictions else None
+                    paper = reference_print_outline(image, peers[0], primary)
+                    if paper is not None:
+                        reference_detection = _make_detection(
+                            box={}, points=paper, confidence=outlines[0][0], image_width=image.shape[1],
+                            image_height=image.shape[0], settings=settings, source="reference_target_print",
+                            detector_source="reference_target_print",
+                        )
             except Exception as exc:
                 route["outline_inference"] = {"error": str(exc) or type(exc).__name__}
         height, width = image.shape[:2]
         route["inference_time_ms"] = round((perf_counter() - started) * 1000, 2)
         metadata["model_time_ms"] = round((metadata.get("model_time_ms") or 0) + route["inference_time_ms"], 2)
+        if (reference_detection is not None and reference_detection.geometry_valid
+                and not paper_and_edge_rejection_reasons(image, [reference_detection.mask["polygon"]], source_image=image)):
+            detection = replace(reference_detection, review_reasons=[*reference_detection.review_reasons,
+                                                                      "PRINT_EDGE_CONFIRMATION_REQUIRED"])
+            route.update(proposals=len(predictions), selected=1, reference_target_print=True)
+            return SegmentationResult([detection], {**metadata, "model": "album_transformer_ensemble_onnx"})
         if not predictions:
             # The learned detector can miss small prints. A separately traced physical outline must confirm a fallback.
             physical = (_find_separated_contrast_prints(image, settings, closed_rims_only=True)
