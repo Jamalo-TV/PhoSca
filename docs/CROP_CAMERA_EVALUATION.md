@@ -22,7 +22,7 @@ PhoSca uses the archival detector for monochrome or uniformly tinted captures. O
 
 An ordinary full-print JPEG can clear an aspect-ratio warning when the registered transformer agrees with the saved outline, the source shows all four paper edges and corners, and the protected-content, nearby-print and JPEG checks pass. A customer who explicitly approves a page can keep that approval when a review rule changes. The stored approval binds the source page, the included photos, their outlines, the selected variants and the JPEG bytes. Edits and rescans invalidate it.
 
-The desktop order list now counts the pages that actually need a decision. Its former count added page and photo flags recorded during scanning, which could leave an approved, exportable order marked “Prüfung erforderlich”. The order list now follows the same decision as the page editor and export.
+The desktop order list now counts the pages that actually need a decision. Its former count added page and photo flags recorded during scanning, which could leave an approved, exportable order marked “Prüfung erforderlich”. Across 197 public evaluation pages, the old order list would have flagged 26 pages that were already ready. The order list now follows the same decision as the page editor and export.
 
 ## Independent checks
 
@@ -51,8 +51,12 @@ Repeated closer views found no additional prints across eight public evaluation 
 
 A separate classifier learned to judge the four paper edges from 29,433 training proposals. Its cutoff cleared 56 proposals on a separate validation split, all above 95% overlap. On independent camera scenes it cleared ten additional crops, including one below 95%, and released no additional crops on six archival groups. The classifier has no authority to clear review in this release.
 
+A second experiment used native image strips to locate the edge before the app rendered the JPEG. It moved the staged camera result from 116 to 125 matches at 95% overlap. It retained 165 at 90% and left both thresholds unchanged on the 14 National Archives prints and the 139 historical archive prints. The production branch retains the simpler paper-edge comparison.
+
+For a purpose-built external baseline, we ran the published OpenCV album splitter at its default settings on the same public source images. Its full-resolution background and contour method recovered zero of 14 National Archives prints and one of 37 Holladay prints at 90% overlap. These numbers apply to the pinned implementation, input scans and outer-paper target used here. [Evaluated splitter revision](https://github.com/schaltauge/extract-photos/tree/e88d3aff9f300053078cf14d9ac52b67677d7f85)
+
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
 
-The clean branch passed all 417 backend tests and all 14 frontend tests. The normal Windows desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload and folder export wrote four files with matching hashes.
+The clean branch passed all 417 backend tests and all 14 frontend tests. The normal Windows desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
