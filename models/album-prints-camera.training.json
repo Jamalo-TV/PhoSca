@@ -1,0 +1,134 @@
+{
+  "architecture": "RFDETRSegSmall",
+  "training_library": "rfdetr 1.12.1",
+  "classes": [
+    "physical photographic print"
+  ],
+  "input_resolution": 480,
+  "parent_training_record": "album-prints-v33.training.json",
+  "parent_checkpoint_sha256": "18683e388603043cde86e7a85ed27c0e39732451438343624ee36b52a82e1573",
+  "parameters": {
+    "epochs": 5,
+    "batch_size": 4,
+    "grad_accum_steps": 2,
+    "num_workers": 0,
+    "multi_scale": false,
+    "expanded_scales": false,
+    "lr": 2.5e-05,
+    "lr_encoder": 7e-06,
+    "warmup_epochs": 0.4,
+    "seed": 3521,
+    "early_stopping": false,
+    "checkpoint_interval": 5,
+    "run_test": false,
+    "wandb": false,
+    "tensorboard": false,
+    "progress_bar": false,
+    "compute_train_metrics": false
+  },
+  "selected_checkpoint_sha256": "26c6470bde034725e40996dcea234862001c1468be8dea260cbd5706b73b3319",
+  "selected_checkpoint": "best validation EMA, epoch 4 (zero-based)",
+  "splits": {
+    "train": {
+      "pages": 784,
+      "instances": 3040,
+      "annotations_sha256": "116592dbff63ce24298679fc25986a8b9d7fff90ec22e1de6a03cd49f5397cca"
+    },
+    "valid": {
+      "pages": 48,
+      "instances": 186,
+      "annotations_sha256": "708d40300d90b209a512ac24f57d11afbbcfe0502ff7c81944871f0f09640190"
+    },
+    "scene-test": {
+      "pages": 42,
+      "instances": 197,
+      "annotations_sha256": "534c9bd7cd33c38a2d823f8ad7063a0eadfb98d9182fce6b9aa5b8f4094b6057"
+    }
+  },
+  "layout_seed": {
+    "train": 3513,
+    "scene-test": 3514
+  },
+  "layout_manifests_sha256": {
+    "train": "9cb9bb9f771e4cdaced708409fff78f88ce2ec298e3aef064819a0d2aa2117c3",
+    "scene-test": "cda82929a9d7e7efc02dbd0f3a11af21436007779fbea494d7e29bc5230b0d0f"
+  },
+  "materials": [
+    {
+      "name": "wood_table_001",
+      "split": "train",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/wood_table_001/wood_table_001_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/wood_table_001",
+      "license": "CC0",
+      "sha256": "460dd08d240f4a1f02982415048c3c5c200f385db212da18dc7e2df68bf4d0be"
+    },
+    {
+      "name": "wood_floor",
+      "split": "train",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/wood_floor/wood_floor_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/wood_floor",
+      "license": "CC0",
+      "sha256": "2a1c07687b6dbb214c4b9213739c6d92d425f1f0fc8ab3ac157f105d78240789"
+    },
+    {
+      "name": "denim_fabric",
+      "split": "train",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/denim_fabric/denim_fabric_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/denim_fabric",
+      "license": "CC0",
+      "sha256": "d6d0254e2c90768482b0be8cfdc16e18117acc92bad00d406fd4b9be24facdec"
+    },
+    {
+      "name": "concrete_floor",
+      "split": "train",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_floor/concrete_floor_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/concrete_floor",
+      "license": "CC0",
+      "sha256": "5e06d0fb226f671470f59bf7798954b6965c9ed56dd45084dfd012e15737e444"
+    },
+    {
+      "name": "wood_planks",
+      "split": "train",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/wood_planks/wood_planks_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/wood_planks",
+      "license": "CC0",
+      "sha256": "3b0669f683e4bf10f5a55a381cfa9669a7b8dfd921901829daa3b35acc2bbdec"
+    },
+    {
+      "name": "wood_table_worn",
+      "split": "test",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/wood_table_worn/wood_table_worn_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/wood_table_worn",
+      "license": "CC0",
+      "sha256": "092ab3465a6a24b24d092ea86865f332c3bd239b8eb2fd664b70357082031a3f"
+    },
+    {
+      "name": "leather_white",
+      "split": "test",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/leather_white/leather_white_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/leather_white",
+      "license": "CC0",
+      "sha256": "4d916dfe89c9d2b88bf52e0c70c6a9798a5c29c8c2fcb6ba1ab7b7ded9ef3ed5"
+    },
+    {
+      "name": "terrazzo_tiles",
+      "split": "test",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/terrazzo_tiles/terrazzo_tiles_diff_1k.jpg",
+      "source": "https://polyhaven.com/a/terrazzo_tiles",
+      "license": "CC0",
+      "sha256": "462e3e719cda0472a33152523cf5ca2fc660e1c5869348be1609ba3dca12a2ef"
+    }
+  ],
+  "export": {
+    "opset": 17,
+    "precision": "FP32",
+    "model_sha256": "33c8edab95bfc1c04dafb879667d852e7bfc6eb7adef55032de701cd8156d2f1",
+    "external_data_sha256": "6fb051a894c5c6cee410dd3192295e26b59e0c16d37fc07d91c70c231dee75be",
+    "desktop_parity": {
+      "pages": 47,
+      "instances": 206,
+      "min_mask_iou": 0.9992993928070995,
+      "max_score_delta": 0.0005152225494384766
+    }
+  }
+}

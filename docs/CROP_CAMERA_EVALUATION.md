@@ -1,0 +1,56 @@
+# Camera capture and paper-edge evaluation
+
+On the supplied album pages, PhoSca now finds the exact print count on **68 of 84 pages**. It produces a correct saved JPEG for **72 of 97 outlined prints** and **31 of 36 prints in the eight reported examples**. All 21 outlined pages still enter review. These results support a supervised workflow. They fall short of the 99% goal for unattended processing.
+
+## Customer test
+
+| Outcome | Original v31 | Previous v33 | Camera and paper-edge ensemble |
+| --- | ---: | ---: | ---: |
+| Exact print count on 84 countable pages | 21 | 61 | **68** |
+| Correct saved crops on the 15 systematically sampled pages, 69 prints | 32 | 49 | **49** |
+| Correct saved crops on the eight reported examples, 36 prints | 17 | 28 | **31** |
+| Correct saved crops on all 21 distinct outlined pages, 97 prints | 42 | 69 | **72** |
+| Saved crops at 95% overlap on those 21 pages | 35 | 50 | **51** |
+
+A correct crop overlaps the manually traced outer paper by at least 90% intersection over union. Each label can match only one detection. For v33 and the new ensemble, the evaluator decoded the served JPEG, checked its dimensions and compared its pixels with the original page after applying the recorded perspective transform. The 15-page and eight-page groups overlap. Of 101 source files, 99 were distinct and 84 had unambiguous counts. All 101 original hashes matched before and after evaluation. These scans and their labels were used exclusively for testing. [Previous evaluation and baseline methodology](CROP_V33_EVALUATION.md)
+
+Nine countable pages had too few detections and seven had too many. The 21 detailed pages yielded 95 detections and 93 downloadable JPEGs. Six crops cleared ordinary review, and all six exceeded 95% overlap. The app still flagged 66 of the 72 correct crops. It requested review on 12 pages where every crop passed 90%, including nine where every crop passed 95%.
+
+## What changed
+
+PhoSca uses the archival detector for monochrome or uniformly tinted captures. On pages with locally distinct colors it uses the camera-trained detector to locate physical prints. A second transformer supplies an alternative outline for each unique match. PhoSca compares the proposed paper edges, their midpoint and the surrounding material on the original scan. It adopts a different outline only when the native edge measurements improve. Rounded and occluded prints retain their visible masks. A malformed edge fragment can be discarded while the other prints on the page finish processing.
+
+An ordinary full-print JPEG can clear an aspect-ratio warning when the registered transformer agrees with the saved outline, the source shows all four paper edges and corners, and the protected-content, nearby-print and JPEG checks pass. A customer who explicitly approves a page can keep that approval when a review rule changes. The stored approval binds the source page, the included photos, their outlines, the selected variants and the JPEG bytes. Edits and rescans invalidate it.
+
+## Independent checks
+
+The National Archives worktable test used 17 embedded source photographs from a public conservation presentation. Sixteen had unambiguous counts. Fourteen physical prints were traceable across five photographs. Eight scenes were empty or showed non-photographic material. The source labels were pinned before model inference. Several photographs show the same album.
+
+| National Archives desktop outcome | Previous v33 | Camera and paper-edge ensemble |
+| --- | ---: | ---: |
+| Exact print count | 7 / 16 | **11 / 16** |
+| Unwanted JPEGs on the eight negative scenes | 10 | **4** |
+| Matched JPEGs at 90% overlap | 13 / 14 | **13 / 14** |
+| Matched JPEGs at 95% overlap | 9 / 14 | **12 / 14** |
+
+The camera detector on its own counted 12 of 16 worktable scenes correctly but lost six of the previous 18 correct crops on the Minnesota grayscale album. The shipped routing preserves all 18. On the Met Herzfeld album the ensemble matches all 52 prints at 90% overlap and 50 at 95%, equal to v33. On the ten Holladay album pages it finds all 37 prints at 90%, with 36 at 95%. [National Archives presentation](https://www.archives.gov/files/calendar/genealogy-fair/2021-05-04-holmes-durham-presentation.pdf) · [Frozen worktable references](../data/evaluation/nara-worktable-print-references.json) · [Holladay source](https://vlp.cah.ucf.edu/instructionalmaterials/UCF-VLP-JohnMichaelDandridgeHolladayPacket.pdf)
+
+Replaying the aspect-ratio review change against the same 400 saved crops on 112 public regression pages raised automatic approvals from 189 to 219. All 30 additional approvals exceeded 95% overlap. The lowest was 95.98%. Complete pages released automatically rose from 18 to 26. Twenty-seven of the additional approvals came from the development split. The new rule added no approvals on the supplied 21 customer pages.
+
+Two archive groups showed small regressions. In the 139-print historical archive, matches fell from 132 to 131 at 90% overlap and from 120 to 119 at 95%. Miami retained all 14 matches at 90%, with 13 of 14 at 95%, down from 14. The paired reference group retained 17 of 18 at 90% and 15 of 18 at 95%.
+
+## Training and alternatives
+
+The camera model starts from the v33 RF-DETR Seg Small checkpoint. Five epochs at 480 pixels used 784 training pages and 3,040 physical-print instances. The training set contained 434 previous training images, 90 color layouts and 260 staged camera views. The rendered scenes used annotated training leaves, perspective changes, single and facing pages, shadows, empty albums and five CC0 photographed materials. The 48-page flat development split was reserved for checkpoint selection. [Poly Haven material license](https://polyhaven.com/license) · [Training record and split hashes](../models/album-prints-camera.training.json) · [Model notice](../models/RF-DETR-NOTICE.md) · [Registered model hashes](../models/manifest.json)
+
+Forty-two separate camera test scenes used different source-leaf hashes and three different materials. Correct counts rose from 11 to 38 pages. Out of 197 prints, matching JPEGs rose from 115 to 165 at 90% overlap and from 84 to 116 at 95%. Unwanted crops on empty scenes fell from seven to one.
+
+Repeated closer views found no additional prints across eight public evaluation groups under the tested agreement rule. Averaging the two model checkpoints weakened camera detection. A local Qwen3-VL-2B comparison counted seven of 16 National Archives scenes correctly and localized ten of the 14 traced prints even at a more permissive 50% rectangular overlap. PhoSca ships the small local segmentation models. [Slicing-aided detection](https://arxiv.org/abs/2202.06934) · [Weight averaging](https://proceedings.mlr.press/v162/wortsman22a.html) · [Weighted box fusion](https://arxiv.org/abs/1910.13302) · [Qwen model card](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct)
+
+A separate classifier learned to judge the four paper edges from 29,433 training proposals. Its cutoff cleared 56 proposals on a separate validation split, all above 95% overlap. On independent camera scenes it cleared ten additional crops, including one below 95%, and released no additional crops on six archival groups. The classifier has no authority to clear review in this release.
+
+## Desktop verification
+
+The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
+
+The clean branch passed all 417 backend tests and all 14 frontend tests. The normal Windows desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload and folder export wrote four files with matching hashes.
