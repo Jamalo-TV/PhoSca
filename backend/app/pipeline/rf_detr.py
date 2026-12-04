@@ -5,6 +5,8 @@ from collections.abc import Callable
 import cv2
 import numpy as np
 
+from app.pipeline.border_removal import find_physical_border
+
 
 def has_scene_color(image_bgr: np.ndarray) -> bool:
     """Detect local colors beyond a monochrome print or a uniform paper tint."""
@@ -81,6 +83,30 @@ def infer_print_masks(session, image_bgr: np.ndarray, confidence_threshold: floa
 PrintProposal = tuple[float, np.ndarray, np.ndarray]
 
 
+def _colored_surround(image: np.ndarray, parent: np.ndarray) -> bool:
+    """Look for a patch of color outside the leaf that is absent from similarly lit pixels inside."""
+    small = cv2.resize(image, (128, 128), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.int16)
+    scale = 127 / (np.float32(image.shape[1::-1]) - 1)
+    mask = np.zeros((128, 128), np.uint8)
+    cv2.fillConvexPoly(mask, np.rint(parent * scale * 16).astype(np.int32), 1, shift=4)
+    inside = cv2.erode(mask, np.ones((3, 3), np.uint8)) > 0
+    outside = cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0
+    luminance = lab[:, :, 0] // 32
+    chroma = lab[:, :, 1:]
+    colorful = np.zeros_like(mask)
+    for band in np.unique(luminance):
+        reference = chroma[inside & (luminance == band)]
+        if len(reference) < 24:
+            continue
+        median = np.median(reference, axis=0)
+        scatter = np.percentile(np.abs(reference - median).max(axis=1), 85)
+        deviation = np.abs(chroma - median).max(axis=2)
+        colorful[outside & (luminance == band) & (deviation >= max(10., scatter + 5))] = 1
+    components = cv2.connectedComponentsWithStats(colorful)[2][1:]
+    return bool(np.any(components[:, cv2.CC_STAT_AREA] >= 16))
+
+
 def _overlap(first: np.ndarray, second: np.ndarray, *, containment: bool = False) -> float:
     intersection = max(0., cv2.intersectConvexConvex(first, second)[0])
     a, b = cv2.contourArea(first), cv2.contourArea(second)
@@ -128,6 +154,8 @@ def recover_nested_prints(
             continue
         if any(i != parent_index and _overlap(parent, item[2]) >= .72 for i, item in enumerate(proposals)):
             continue
+        if not _colored_surround(image, parent):
+            continue
         sides = np.linalg.norm(parent - np.roll(parent, -1, axis=0), axis=1)
         dimensions = np.array([(sides[0] + sides[2]) / 2, (sides[1] + sides[3]) / 2])
         w, h = np.maximum(48, np.rint(dimensions * min(1., 1200 / max(dimensions)))).astype(int)
@@ -150,6 +178,12 @@ def recover_nested_prints(
             visible = cv2.perspectiveTransform(np.float32(contour)[None], to_page)[0]
             children.append((score, visible, quad))
         if len(children) >= 2:
+            # A photograph of an album can also contain convincing smaller photographs.
+            # An inward paper rim on opposite sides belongs to the enclosing physical print.
+            edges = find_physical_border(view, reference_box=(pad, pad, pad + w, pad + h)).edges
+            rim = {side for side, edge in edges.items() if edge.is_physical_border and min(edge.insets) > 1}
+            if {"left", "right"} <= rim or {"top", "bottom"} <= rim:
+                continue
             revised = _replace_enclosing_prints(proposals, parent_index, children)
             if revised is not None:
                 return revised

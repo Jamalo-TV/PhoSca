@@ -3,6 +3,7 @@ import json
 
 import cv2
 import numpy as np
+import pytest
 
 from app.config import Settings
 from app.pipeline import rf_detr
@@ -38,6 +39,25 @@ def test_page_within_scan_is_split_only_for_disjoint_prints_and_preserves_visibl
     assert len(with_sibling) == 3 and any(item is existing for item in with_sibling)
     assert rf_detr.recover_nested_prints(page, seeds, lambda v: children(v)[:1]) is seeds
     assert rf_detr.recover_nested_prints(page, seeds, lambda v: children(v)[:1] * 2) is seeds
+    gray = cv2.cvtColor(cv2.cvtColor(page, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    assert rf_detr.recover_nested_prints(gray, seeds, lambda _: pytest.fail("unexpected page view")) is seeds
+
+
+def test_photo_of_an_album_keeps_its_outer_paper_rim():
+    page = np.full((280, 380, 3), 55, np.uint8)
+    page[8:28, 50:155] = (40, 110, 70)
+    page[40:241, 40:341] = 235
+    rng = np.random.default_rng(13)
+    page[52:229, 52:329] = rng.integers(20, 180, (177, 277, 3), dtype=np.uint8)
+    parent = np.float32([[40, 40], [340, 40], [340, 240], [40, 240]])
+    original = [(.96, parent, parent)]
+    inspected = []
+    def depicted_photos(view):
+        inspected.append(True)
+        q = np.float32([[42, 45], [137, 45], [137, 170], [42, 170]])
+        return [(.97, q, q), (.96, q + [120, 0], q + np.float32([120, 0]))]
+    assert rf_detr.recover_nested_prints(page, original, depicted_photos) is original
+    assert inspected
 
 
 def test_collapsed_mask_at_page_edge_does_not_abort_other_detections():
@@ -96,7 +116,9 @@ def test_verified_transformer_adds_print_and_preserves_failure_fallback(tmp_path
     assert route["retained_base_outlines"] == 1 and route["selected"] == 2
     missing_companion = seg.SegmentationResult([d], {"transformer_inference": {
         **result.metadata["transformer_inference"], "page_view_detector": "missing.onnx"}})
-    preserved = seg._route_transformer_prints(page, missing_companion, settings)
+    camera_scene = page.copy()
+    camera_scene[15:38, 210:360] = [130, 212, 170]
+    preserved = seg._route_transformer_prints(camera_scene, missing_companion, settings)
     assert len(preserved.detections) == 2 and "error" in preserved.metadata["transformer_inference"]["page_view_inference"]
     assert [item.mask["source"] for item in routed.detections] == ["yolo_seg_mask", "rf_detr_mask"]
     assert routed.detections[1].mask["detector_source"] == "rf_detr_onnx"
