@@ -255,6 +255,8 @@ async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precis
         photo = await session.get(ExtractedPhoto, UUID(item["id"]))
         metadata = dict(photo.enhancement_applied)
         assert metadata["correction"]["source_blur_score"] >= get_settings().blur_threshold
+        receipt = metadata["correction"]["source_footprint"]
+        assert receipt["revision"] == 1 and len(receipt["jpeg_sha256"]) == 64
         stored_page = await session.get(Page, page_id)
         steps = stored_page.processing_metadata["steps"]
         original_metadata = stored_page.processing_metadata
@@ -339,6 +341,54 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert _supported_source_crop(photo, settings, route)
     full["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
     assert not _supported_source_crop(photo, settings, route)
+
+
+def test_chromatic_source_receipt_checks_current_neighbors_warp_and_jpeg(tmp_path):
+    from hashlib import sha256
+    import cv2
+    import numpy as np
+    from app.config import Settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.pipeline.source_footprint import measure_source_footprint
+    from app.services.library import _supported_source_crop
+
+    page = np.full((251, 401, 3), (106, 157, 72), np.uint8)
+    page[40:211, 60:341] = 235
+    y, x = np.indices((151, 261))
+    page[50:201, 70:331] = (110 + 70 * np.sin(x / 13 + y / 25))[:, :, None]
+    path = str(tmp_path / "print.jpg")
+    assert cv2.imwrite(path, page[40:211, 60:341])
+    quad = [{"x": x/400, "y": y/250} for x, y in [(60, 40), (340, 40), (340, 210), (60, 210)]]
+    mode = {"warp_quad": quad, "page_to_output": [[1, 0, -60], [0, 1, -40], [0, 0, 1]],
+            "shape": {"width": 281, "height": 171}, "status": "review_needed", "reason_codes": ["PRINT_ASPECT_UNCERTAIN"]}
+    page_sha = sha256(page.tobytes()).hexdigest()
+    jpeg_sha = sha256(Path(path).read_bytes()).hexdigest()
+    record = measure_source_footprint(page, mode, page_sha, jpeg_sha)
+    assert record and record["chromatic_backing"]
+    correction = {"status": "completed", "untrimmed_path": path, "crop_modes": {"full_print": mode}, "source_footprint": record,
+                  "protected_regions": {"passed": True}, "orientation": {"decision": "advisory_preserve"},
+                  "aspect_ratio_estimation": {"method": "projected_side_lengths"}, "quad_validation": {"local_scale_variation": 1.01}}
+    mask = {"source": "chromatic_mount_boundary", "detector_source": "chromatic_mount", "polygon": quad}
+    photo = ExtractedPhoto(storage_path=path, geometry_valid=True, status=PhotoStatus.review_needed,
+                           segmentation_confidence=.7, enhancement_applied={"correction": correction}, segmentation_mask=mask)
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+
+    def approved(*neighbors):
+        return _supported_source_crop(photo, settings, page_hash=page_sha, neighbor_quads=list(neighbors))
+
+    assert approved()
+    assert not approved(quad) and not approved(None)
+    mode["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
+    assert not approved()
+    mode["reason_codes"].pop()
+    mode["page_to_output"][0][2] += 4
+    assert not approved()
+    mode["page_to_output"][0][2] -= 4
+    del correction["source_footprint"]
+    assert not approved()
+    correction["source_footprint"] = record
+    assert cv2.imwrite(path, cv2.flip(page[40:211, 60:341], 1))
+    assert not approved()
 
 
 def test_missing_opposite_paper_rims_with_uncertain_image_geometry(tmp_path):

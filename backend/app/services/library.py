@@ -20,6 +20,7 @@ from app.pipeline.confidence import is_sha256
 from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, segmentation_inference_error
 from app.pipeline.geometry import normalized_polygon_overlap
+from app.pipeline.source_footprint import matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
 
@@ -27,6 +28,11 @@ from app.pipeline.variants import photo_image_url, released_variant_from_photo, 
 # source crop can be kept even when PhoSca elects not to apply that variation.
 OPTIONAL_REASONS = {
     "BORDER_TRIM_UNCERTAIN", "ENHANCEMENT_ARTIFACT_RISK", "FACE_RESTORATION_RISK", "TEXT_DISTORTION_RISK",
+}
+FOOTPRINT_REASONS = OPTIONAL_REASONS | {
+    CROP_VALIDATION_UNAVAILABLE, "SEGMENTATION_CONFIDENCE_UNCALIBRATED", "segmentation_confidence_uncalibrated",
+    "ORIENTATION_UNCERTAIN", "PRINT_ASPECT_UNCERTAIN", "PRINT_CORNERS_UNCERTAIN", "PRINT_BOUNDARY_UNSUPPORTED",
+    "chromatic_mount_boundary_needs_review",
 }
 
 
@@ -143,7 +149,10 @@ def _source_content(path: str, shape: dict) -> str:
         return "unavailable"
 
 
-def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_route: dict | None = None) -> bool:
+def _supported_source_crop(
+    photo: ExtractedPhoto, settings: Settings, layout_route: dict | None = None,
+    *, page_hash: str | None = None, neighbor_quads: list | None = None,
+) -> bool:
     """Assess the untrimmed customer JPEG using the detected mask and the measured print edges."""
     metadata = photo.enhancement_applied or {}
     correction = metadata.get("correction") or {}
@@ -152,7 +161,8 @@ def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_rou
     variant = released_variant_from_photo(photo)
     if (not photo.geometry_valid or photo.status == PhotoStatus.failed
             or photo.segmentation_confidence is None or photo.segmentation_confidence < settings.yolo_confidence_threshold
-            or mask.get("source") != "yolo_seg_mask" or variant not in {"original", "source_corrected"}
+            or mask.get("source") not in {"yolo_seg_mask", "chromatic_mount_boundary"}
+            or variant not in {"original", "source_corrected"}
             or variant_path_from_photo(photo, variant) != correction.get("untrimmed_path")
             or correction.get("status") != "completed" or correction.get("rounded_stock_detected")
             or (correction.get("protected_regions") or {}).get("passed") is not True):
@@ -197,6 +207,24 @@ def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_rou
         if ((confirmed == {"left", "right"} and missing == {"top", "bottom"})
                 or (confirmed == {"top", "bottom"} and missing == {"left", "right"})):
             return False
+    reasons = (set(metadata.get("review_reasons") or []) | set(metadata.get("segmentation_review_reasons") or [])
+               | set(full.get("reason_codes") or []))
+    footprint = correction.get("source_footprint") or {}
+    chromatic = mask.get("source") == "chromatic_mount_boundary"
+    variation = (correction.get("quad_validation") or {}).get("local_scale_variation")
+    ratio_bound = aspect.get("projected_ratio_error_bound")
+    near_flat = ((isinstance(variation, (int, float)) and 1 <= variation <= 1.05)
+                 or (isinstance(ratio_bound, (int, float)) and 0 <= ratio_bound <= .04))
+    if (isinstance(footprint, dict) and footprint and near_flat and neighbor_quads is not None and photo.segmentation_confidence >= .70
+            and (correction.get("orientation") or {}).get("decision") == "advisory_preserve"
+            and full.get("reason_codes") and _outline_iou(mask.get("polygon"), fitted) >= (.97 if chromatic else .95)
+            and (not chromatic or (mask.get("detector_source") == "chromatic_mount" and footprint.get("chromatic_backing")))
+            and not reasons - FOOTPRINT_REASONS
+            and matches_source_footprint(footprint, full, page_hash, correction["untrimmed_path"], neighbor_quads)
+            and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
+        return True
+    if chromatic:
+        return False
     independent = (
         proposal_iou >= .90 and _outline_iou(mask.get("corroborated_print_polygon"), fitted) >= .97
         and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3
@@ -224,8 +252,6 @@ def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_rou
                         "PRINT_EDGE_CONFIRMATION_REQUIRED"})
     elif mirrored:
         allowed.add("PRINT_CORNERS_UNCERTAIN")
-    reasons = (set(metadata.get("review_reasons") or []) | set(metadata.get("segmentation_review_reasons") or [])
-               | set(full.get("reason_codes") or []))
     if reasons - allowed or not reasons or not full.get("reason_codes"):
         return False
     measured_border = ((motif.get("geometry_status") == "ready" or motif.get("status") == "ready")
@@ -264,8 +290,15 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             active_hash = route.get("model_sha256") if route.get("selected") else route.get("base_sha256")
             if active_hash != segmentation["model_artifact"]["sha256"]:
                 route = {}
-            for photo, item in zip(photos, items):
-                if item["needs_check"] and item["image"] and _supported_source_crop(photo, settings, route):
+            quads = []
+            for photo in photos:
+                correction = (photo.enhancement_applied or {}).get("correction") or {}
+                full = (correction.get("crop_modes") or {}).get("full_print") or {}
+                quads.append(full.get("warp_quad"))
+            for index, (photo, item) in enumerate(zip(photos, items)):
+                if item["needs_check"] and item["image"] and _supported_source_crop(
+                    photo, settings, route, page_hash=page.file_hash_sha256, neighbor_quads=quads[:index] + quads[index + 1:],
+                ):
                     item["needs_check"] = False
                     accepted_sources.add(photo.id)
             # Honor a matching pre-upgrade confirmation. Fresh confirmations use the actual displayed flags.

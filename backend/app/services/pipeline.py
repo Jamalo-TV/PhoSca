@@ -65,6 +65,7 @@ from app.pipeline.presets import get_enhancement_config
 from app.pipeline.protected_regions import detect_protected_regions
 from app.pipeline.quality import segmentation_review_reasons
 from app.pipeline.segmentation import segment_album_page
+from app.pipeline.source_footprint import measure_source_footprint
 from app.pipeline.variants import build_variant_bundle
 from app.schemas.common import PrintSizeMM
 from app.services.dlq import quarantine_page_failure
@@ -601,6 +602,13 @@ async def perspective_correction_task_logic(
         parent_asset=parent_asset,
         metadata=correction_metadata,
     )
+    if (automatic_detection and full_mode and (photo.segmentation_mask or {}).get("source") in
+            {"yolo_seg_mask", "chromatic_mount_boundary"}):
+        footprint = await asyncio.to_thread(
+            measure_source_footprint, page_image, full_mode, photo.page.file_hash_sha256, untrimmed_asset.content_sha256,
+        )
+        if footprint:
+            correction_metadata["source_footprint"] = footprint
     trimmed_asset = None
     if trimmed_path is not None:
         trimmed_asset = await record_asset(
