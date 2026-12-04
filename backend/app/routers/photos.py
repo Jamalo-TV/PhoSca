@@ -361,6 +361,7 @@ async def _finish_page_edit(
     page = await session.get(Page, page_id)
     metadata = dict(page.processing_metadata or {})
     metadata.pop("customer_checked", None)
+    metadata.pop("customer_checked_crops", None)
     metadata["customer_edited"] = corrected
     page.processing_metadata = metadata
     page.training_edit_consent = principal.training_consent_id if corrected and principal else None

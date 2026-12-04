@@ -21,7 +21,7 @@ from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, crop_validation_profile, segmentation_inference_error, transformer_run_matches
 from app.pipeline.geometry import normalized_polygon_overlap
 from app.pipeline.model_registry import artifact_digest
-from app.pipeline.source_footprint import matches_source_footprint
+from app.pipeline.source_footprint import jpeg_digest, matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
 
@@ -307,6 +307,20 @@ def _supported_source_crop(
                          and _source_content(correction["untrimmed_path"], full.get("shape") or {}) not in {"caption", "unavailable"})
 
 
+def page_crop_digest(page: Page, photos: list[ExtractedPhoto], items: list[dict]) -> str | None:
+    crops = []
+    for photo, item in zip(photos, items, strict=True):
+        files = customer_files(photo)
+        if not files.primary:
+            return None
+        try:
+            digest = jpeg_digest(files.primary)
+        except OSError:
+            return None
+        crops.append([str(photo.id), item["box"], item["corners"], files.variant, digest])
+    return sha256(json.dumps([page.file_hash_sha256, crops], sort_keys=True).encode()).hexdigest()
+
+
 def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> dict:
     items = [describe_photo(photo) for photo in photos]
     # Bind the decision to the visible results; a later edit or rescan can ask again.
@@ -354,6 +368,9 @@ def describe_page(page: Page, photos: list[ExtractedPhoto], settings: Settings, 
             if accepted_sources and not checked:
                 revision = sha256(json.dumps(snapshot, default=str, sort_keys=True).encode()).hexdigest()
                 checked = metadata.get("customer_checked") == revision
+        approved_crops = metadata.get("customer_checked_crops")
+        if approved_crops is not None:
+            checked = is_sha256(approved_crops) and page_crop_digest(page, photos, items) == approved_crops
         if not items:
             reason = ("PhoSca hat keine Fotos gefunden. Markiere fehlende Fotos oder bestätige die Seite ohne Fotos."
                       if german else "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is.")

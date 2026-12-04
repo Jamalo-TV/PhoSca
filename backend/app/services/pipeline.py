@@ -232,7 +232,7 @@ async def segmentation_task_logic(
 
     page.training_edit_consent = None
     page.processing_metadata = {key: value for key, value in (page.processing_metadata or {}).items()
-                                if key not in {"customer_checked", "customer_edited"}}
+                                if key not in {"customer_checked", "customer_checked_crops", "customer_edited"}}
     prior_review_required = page.status == PageStatus.review_needed
     page.status = PageStatus.processing
     image = context.image if context is not None and context.image is not None else await asyncio.to_thread(

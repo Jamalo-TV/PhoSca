@@ -18,7 +18,7 @@ from app.database import get_async_session
 from app.models import Album, AlbumStatus, ExtractedPhoto, Page, PageStatus
 from app.services.deletion import delete_page_with_assets
 from app.services.downloads import stream_zip
-from app.services.library import album_contents, customer_files, describe_page, describe_production_page, production_files
+from app.services.library import album_contents, customer_files, describe_page, describe_production_page, page_crop_digest, production_files
 from app.services.pipeline import process_pages_serialized
 from app.services.uploads import save_page_uploads
 from app.tasks.pipeline import process_pages_task
@@ -142,10 +142,12 @@ async def keep_page(
     if result["state"] not in {"check", "ready"} or result["revision"] != payload.revision:
         raise HTTPException(409, "Die Seite wurde geändert. Öffne sie erneut, um die aktuellen Fotos zu prüfen."
                             if album.order_number else "This page has changed. Reopen it to check the latest photos.")
-    if any(not photo["image"] for photo in result["photos"]):
+    approved_crops = page_crop_digest(page, photos, result["photos"])
+    if approved_crops is None:
         raise HTTPException(409, "Korrigiere oder entferne den leeren Rahmen, bevor du die Seite freigibst."
                             if album.order_number else "Adjust or remove the empty outline before keeping this page.")
-    page.processing_metadata = {**(page.processing_metadata or {}), "customer_checked": result["revision"]}
+    page.processing_metadata = {**(page.processing_metadata or {}), "customer_checked": result["revision"],
+                                "customer_checked_crops": approved_crops}
     await session.commit()
     return {"state": "ready"}
 

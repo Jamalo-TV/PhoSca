@@ -75,6 +75,11 @@ def _jpeg_hash(path: Path, modified_ns: int, size: int) -> str:
     return sha256_file(path)
 
 
+def jpeg_digest(path: Path) -> str:
+    stat = path.stat()
+    return _jpeg_hash(path, stat.st_mtime_ns, stat.st_size)
+
+
 def matches_source_footprint(
     receipt: dict, mode: dict, source_hash: str | None, path: str, neighbors: list, *, max_neighbor_overlap: float = .10,
 ) -> bool:
@@ -97,8 +102,6 @@ def matches_source_footprint(
         if max(overlap.first_containment, overlap.second_containment) >= max_neighbor_overlap:
             return False
     try:
-        jpeg = Path(path)
-        stat = jpeg.stat()
-        return _jpeg_hash(jpeg, stat.st_mtime_ns, stat.st_size) == digest
+        return jpeg_digest(Path(path)) == digest
     except (OSError, TypeError, ValueError):
         return False

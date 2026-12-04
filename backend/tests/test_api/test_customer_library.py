@@ -81,6 +81,15 @@ async def test_local_production_exports_only_confirmed_pages_with_stable_names(c
     with ZipFile(BytesIO(archive.content)) as zip_file:
         assert zip_file.namelist() == ["0247_p001_02.jpg"]
         assert zip_file.read("0247_p001_02.jpg") == jpg("yellow")
+    async with get_session_factory()() as db:
+        page = await db.get(Page, UUID(first))
+        assert page.processing_metadata["customer_checked_crops"]
+        page.processing_metadata = {**page.processing_metadata, "customer_checked": "an older review-policy revision"}
+        await db.commit()
+    assert (await client.get(base)).json()["pages"][0]["state"] == "ready"
+    path.write_bytes(jpg("purple"))
+    assert (await client.get(base)).json()["pages"][0]["state"] == "check"
+    assert (await client.get(export)).status_code == 409
 
 
 async def test_profiles_own_their_history_originals_and_deletions(client):
