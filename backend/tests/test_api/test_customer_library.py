@@ -71,7 +71,7 @@ async def test_local_production_exports_only_confirmed_pages_with_stable_names(c
         now = datetime.now(timezone.utc)
         for number, color in enumerate(("orange", "yellow")):
             path = Path(page.storage_path).with_name(f"crop{number}.jpg")
-            path.write_bytes(jpg(color, (240, 20)) if n == 1 else jpg(color))
+            path.write_bytes(jpg(color))
             db.add(ExtractedPhoto(
                 page_id=page.id, album_id=page.album_id, created_at=now + timedelta(microseconds=number),
                 storage_path=str(path), bounding_box={"x1": .1, "y1": .1, "x2": .8, "y2": .8},
@@ -177,7 +177,7 @@ async def test_edit_only_reopens_changed_crops_on_an_approved_page(client, legac
         page.status = PageStatus.review_needed
         for n, color in enumerate(("blue", "red", "green")):
             path = Path(page.storage_path).with_name(f"{color}.jpg")
-            path.write_bytes(jpg(color))
+            path.write_bytes(jpg(color, (240, 20)) if n == 1 else jpg(color))
             photo = ExtractedPhoto(page_id=page.id, album_id=page.album_id, storage_path=str(path),
                                    bounding_box={"x1": .3*n, "y1": .2, "x2": .3*n+.24, "y2": .8 if n != 1 else .22},
                                    geometry_valid=n != 1,
