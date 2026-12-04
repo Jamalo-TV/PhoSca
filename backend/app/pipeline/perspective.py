@@ -49,7 +49,7 @@ from app.pipeline.print_edges import (
     retry_ambiguous_stock_edge,
     rounded_stock_geometry,
 )
-from app.pipeline.print_stock import find_outer_stock_candidate
+from app.pipeline.print_stock import find_outer_stock_candidate, paper_continues_past_crop
 from app.pipeline.protected_regions import detect_protected_regions, merge_protected_regions, validate_protected_regions
 from app.pipeline.segmentation_filter import CONTRAST_COMPONENT_SOURCE, refine_visible_paper_rim
 
@@ -838,7 +838,7 @@ def _dual_crop_result(
     inner: np.ndarray | None, full_reasons: list[str], *, trim_border: bool, auto_orient: bool,
     orientation_model_path: Path | None, page_regions: list[dict], protect_regions: bool, owned_sampling: bool,
     neighbors: list[np.ndarray], corner_mount_detected: bool, rounded_stock: bool,
-    motif_hint: np.ndarray | None, substrate: PageSubstrateModel | None,
+    motif_hint: np.ndarray | None, substrate: PageSubstrateModel | None, manual: bool,
 ) -> CropResult:
     page_height, page_width = page.shape[:2]
     height, width = full_image.shape[:2]
@@ -900,6 +900,10 @@ def _dual_crop_result(
         seam_traces = []
         outline = None
         all_edges = diagnostics.get("edges", {})
+        if not manual and paper_continues_past_crop(page, source_quad, all_edges):
+            full_mode["status"] = "review_needed"
+            full_mode["reason_codes"].append("PRINT_OUTER_RIM_UNCERTAIN")
+            image_reasons.append("PRINT_OUTER_RIM_UNCERTAIN")
         four_rim_edges = len(all_edges) == 4 and all(edge.get("is_physical_border") for edge in all_edges.values())
         seam_seed = diagnostics.pop("curve_seed_quad", quad)
         if seam_seed is not None and four_rim_edges and inner is None and not independent:
@@ -1534,7 +1538,7 @@ def correct_photo_crop(
             page_regions=regions, protect_regions=protect_regions, owned_sampling=owned_sampling,
             neighbors=neighbor_polygons, corner_mount_detected=corner_mount_detected,
             rounded_stock=inspection.rounded_stock,
-            motif_hint=motif_hint, substrate=page_substrate,
+            motif_hint=motif_hint, substrate=page_substrate, manual=manual,
         )
     rectified_untrimmed = corrected.copy()
     if trim_border and protection["passed"]:

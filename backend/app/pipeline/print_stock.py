@@ -10,6 +10,44 @@ _RECTANGLE = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
 _SIDE_NAMES = ("top", "right", "bottom", "left")
 
 
+def paper_continues_past_crop(image: np.ndarray, quad: np.ndarray, edges: dict) -> bool:
+    """Check whether both paper flanks continue past a side with no observed border."""
+    if len(edges) != 4:
+        return False
+    missing = [i for i, name in enumerate(_SIDE_NAMES) if not edges.get(name, {}).get("is_physical_border")]
+    if len(missing) != 1:
+        return False
+    side = missing[0]
+    steps = []
+    for corner, back, flank in ((side, (side - 1) % 4, (side - 1) % 4),
+                                ((side + 1) % 4, (side + 2) % 4, (side + 1) % 4)):
+        rim = edges[_SIDE_NAMES[flank]].get("rim_bgr")
+        arm = quad[corner] - quad[back]
+        length = np.linalg.norm(arm)
+        if rim is None or np.mean(rim) < 140 or length < 80:
+            return False
+        inward = np.float32([-arm[1], arm[0]]) / length
+        if np.dot(inward, quad.mean(axis=0) - quad[corner]) < 0:
+            inward = -inward
+        along = np.linspace(.018, .09, 22, dtype=np.float32)[:, None, None]
+        offsets = np.float32([-6, -4, -2.5, 2.5, 4, 6])[None, :, None]
+        points = quad[corner] + along * arm + offsets * inward
+        inside_frame = ((points >= 0) & (points < np.array(image.shape[1::-1]) - 1)).all(axis=(1, 2))
+        if inside_frame.sum() < 15:
+            return False
+        points = points[inside_frame]
+        colors = cv2.remap(image, points[..., 0].copy(), points[..., 1].copy(), cv2.INTER_LINEAR)
+        outer, inner = colors[:, :3].mean(axis=1), colors[:, 3:].mean(axis=1)
+        contrast = (inner - outer).mean(axis=1)
+        step = np.median(contrast)
+        if (abs(step) < 2 or np.mean(contrast * np.sign(step) > 1) < .75
+                or np.percentile(np.abs(inner - rim), 85) > 12
+                or np.percentile(np.abs(inner - np.median(inner, axis=0)), 85) > 6):
+            return False
+        steps.append(step)
+    return bool(steps[0] * steps[1] > 0)
+
+
 def _project(points: np.ndarray, transform: np.ndarray) -> np.ndarray:
     return cv2.perspectiveTransform(np.float32(points).reshape(1, -1, 2), transform)[0].reshape(points.shape)
 

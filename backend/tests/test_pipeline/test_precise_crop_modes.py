@@ -24,6 +24,23 @@ def _crop(image, box, mask=None, **kwargs):
     return correct_photo_crop(image, box, mask, auto_orient=False, protect_regions=False, **kwargs)
 
 
+@pytest.mark.parametrize("continues,manual", [(False, False), (True, False), (True, True)])
+def test_three_sided_rim_checks_the_source_beyond_the_missing_side(continues, manual):
+    page = np.full((450, 550, 3), 218, np.uint8)
+    quad = _rect(85, 60, 465, 345)
+    page[60:400 if continues else 346, 85:466] = 224
+    rng = np.random.default_rng(7752)
+    page[91:346, 115:436] = rng.integers(18, 185, (255, 321, 1), dtype=np.uint8)
+    mask = {"source": "manual_quad" if manual else "rf_detr_mask", "warp_quad": _vertices(quad, page)}
+    result = _crop(page, {}, mask, dual_mode=True, print_aspect_ratio=380 / 285)
+    edges = result.metadata["border_trim"]["edges"]
+    assert {k for k, v in edges.items() if v["is_physical_border"]} == {"left", "right", "top"}
+    full = result.metadata["crop_modes"]["full_print"]
+    assert ("PRINT_OUTER_RIM_UNCERTAIN" in full["reason_codes"]) == (continues and not manual)
+    if continues and not manual:
+        assert full["status"] == "review_needed"
+
+
 def test_projected_aspect_bound_covers_prints_through_a_nominal_camera():
     from app.pipeline.perspective import _projected_ratio_error_bound
 
