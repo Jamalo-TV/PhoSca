@@ -353,6 +353,47 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert not _supported_source_crop(photo, settings, route)
 
 
+def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path):
+    import cv2
+    from app.config import Settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.pipeline.model_registry import sha256
+    from app.pipeline.source_footprint import crop_asset_receipt
+    from app.services.library import _supported_source_crop
+
+    path = tmp_path / "crop.jpg"
+    scene = cv2.imread("data/golden_fixtures/page_04.jpg")
+    assert cv2.imwrite(str(path), cv2.resize(scene, (320, 230)))
+    quad = [{"x": x, "y": y} for x, y in ((.1, .1), (.8, .1), (.8, .7), (.1, .7))]
+    full = {"status": "review_needed", "reason_codes": ["PRINT_ASPECT_UNCERTAIN"], "warp_quad": quad,
+            "page_to_output": [[1, 0, -10], [0, 1, -10], [0, 0, 1]], "shape": {"width": 320, "height": 230}}
+    sides = {name: {"support": .9, "corner_support": .8, "ambiguous": False}
+             for name in ("top", "right", "bottom", "left")}
+    page_hash = "a" * 64
+    correction = {"status": "completed", "untrimmed_path": str(path), "crop_modes": {"full_print": full},
+                  "orientation": {"decision": "advisory_preserve"}, "protected_regions": {"passed": True},
+                  "boundary_refinement": sides, "refined_visibility_source": "physical_print_boundary",
+                  "quad_validation": {"local_scale_variation": 1.07},
+                  "transformer_crop_receipt": crop_asset_receipt(full, page_hash, sha256(path))}
+    photo = ExtractedPhoto(storage_path=str(path), geometry_valid=True, status=PhotoStatus.review_needed,
+                           segmentation_confidence=.95, enhancement_applied={"correction": correction},
+                           segmentation_mask={"source": "rf_detr_mask", "polygon": quad, "transformer_proposal_polygon": quad})
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+
+    def accepted():
+        return _supported_source_crop(photo, settings, page_hash=page_hash, neighbor_quads=[], transformer_verified=True)
+
+    assert accepted()
+    sides["left"]["ambiguous"] = True
+    assert not accepted()
+    sides["left"]["ambiguous"] = False
+    full["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
+    assert not accepted()
+    full["reason_codes"].pop()
+    path.write_bytes(b"replacement")
+    assert not accepted()
+
+
 def test_chromatic_source_receipt_checks_current_neighbors_warp_and_jpeg(tmp_path):
     from hashlib import sha256
     import cv2

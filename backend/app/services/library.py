@@ -242,6 +242,21 @@ def _supported_source_crop(
                                          correction["untrimmed_path"], neighbor_quads, max_neighbor_overlap=.03)
             and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"
         )
+    # A source JPEG can keep the observed proportions when all four physical paper edges are measured.
+    if (transformer_verified and neighbor_quads is not None and not mask.get("transformer_ownership_conflict")
+            and photo.segmentation_confidence >= .80 and type(variation) in (int, float) and 1 <= variation <= 1.10
+            and correction.get("refined_visibility_source") == "physical_print_boundary"
+            and (correction.get("orientation") or {}).get("decision") == "advisory_preserve"
+            and "PRINT_ASPECT_UNCERTAIN" in (full.get("reason_codes") or [])
+            and reasons <= {"PRINT_ASPECT_UNCERTAIN", "ORIENTATION_UNCERTAIN", CROP_VALIDATION_UNAVAILABLE,
+                            "SEGMENTATION_CONFIDENCE_UNCALIBRATED", "segmentation_confidence_uncalibrated"}
+            and proposal_iou >= .97 and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .95
+            and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
+                    and (edge.get("corner_support") or 0) >= .65 for edge in sides)
+            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+                                         correction["untrimmed_path"], neighbor_quads)
+            and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
+        return True
     independent = (
         proposal_iou >= .90 and _outline_iou(mask.get("corroborated_print_polygon"), fitted) >= .97
         and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3
