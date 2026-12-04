@@ -28,7 +28,7 @@ from app.pipeline.print_edges import (
 )
 from app.pipeline.print_gaps import measured_gap_prints
 from app.pipeline.quality import evaluate_segmentation_geometry
-from app.pipeline.reference_target import reference_print_outline
+from app.pipeline.reference_target import is_margin_gray_scale, reference_print_outline
 from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
@@ -3415,6 +3415,11 @@ def segment_album_page(
     if not settings.enable_precise_photo_crops:
         return result
     original = source if source is not None else image
+    scales = {i: d.mask["polygon"] for i, d in enumerate(result.detections)
+              if d.mask.get("polygon") and is_margin_gray_scale(original, _detection_polygon(d))}
+    if scales:
+        result = SegmentationResult([d for i, d in enumerate(result.detections) if i not in scales],
+                                    {**result.metadata, "gray_scale_rejections": scales})
     forms = {index: detection.mask["polygon"] for index, detection in enumerate(result.detections)
              if detection.geometry_valid and detection.mask.get("polygon")
              and is_blank_ruled_form(original, _detection_polygon(detection))}

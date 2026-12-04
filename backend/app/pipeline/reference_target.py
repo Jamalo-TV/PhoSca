@@ -1,9 +1,67 @@
-"""Identify an isolated print photographed beside a color separation guide."""
+"""Recognize photographic reference targets and their relation to the scanned print."""
 import cv2
 import numpy as np
 
 from app.pipeline.border_removal import motif_has_second_stock_band
 from app.pipeline.geometry import order_quad_cyclic, quad_from_polygon
+
+
+def is_margin_gray_scale(image: np.ndarray, polygon: np.ndarray) -> bool:
+    """Recognize an exposed strip of evenly spaced neutral steps along the capture margin."""
+    if len(polygon) < 4:
+        return False
+    low, high = polygon.min(axis=0), polygon.max(axis=0)
+    if not (np.any(high < .13) or np.any(low > .87)):
+        return False
+    try:
+        quad, _ = quad_from_polygon(polygon * (np.float32(image.shape[1::-1]) - 1))
+    except ValueError:
+        return False
+    lengths = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
+    if lengths[0] + lengths[2] < lengths[1] + lengths[3]:
+        quad, lengths = np.roll(quad, -1, axis=0), np.roll(lengths, -1)
+    if min(lengths[::2]) < max(110, 7 * max(lengths[1::2])) or min(lengths[1::2]) < 5:
+        return False
+
+    # Sample in source coordinates. Rectifying a clipped long edge can distort the spacing of the steps.
+    across = np.linspace(.08, .92, 7, dtype=np.float32)[:, None]
+    left = quad[0] + across * (quad[3] - quad[0])
+    right = quad[1] + across * (quad[2] - quad[1])
+    along = np.linspace(.02, .98, 320, dtype=np.float32)
+    sites = left[:, None] + along[None, :, None] * (right - left)[:, None]
+    x, y = np.floor(sites).astype(np.intp).transpose(2, 0, 1)
+    if x.min() < 0 or y.min() < 0 or x.max() >= image.shape[1] or y.max() >= image.shape[0]:
+        return False
+    dx, dy = (sites - np.floor(sites)).transpose(2, 0, 1)[..., None]
+    x1, y1 = np.minimum(x + 1, image.shape[1] - 1), np.minimum(y + 1, image.shape[0] - 1)
+    strip = ((1 - dy) * ((1 - dx) * image[y, x] + dx * image[y, x1])
+             + dy * ((1 - dx) * image[y1, x] + dx * image[y1, x1]))
+    if np.percentile(np.ptp(strip, axis=2), 85) > 19:
+        return False
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    low_tone, high_tone = np.percentile(gray, (15, 85), axis=0)
+    if np.percentile(high_tone - low_tone, 80) > 13:
+        return False
+    median = np.median(gray, axis=0)
+    if np.any(np.mean(np.abs(gray - median) <= 20, axis=1) < .65):
+        return False
+    profile = cv2.GaussianBlur(median[None], (5, 1), 1.)[0]
+    if np.median(profile[:16]) < np.median(profile[-16:]):
+        profile = profile[::-1]
+    if np.median(profile[:16]) - np.median(profile[-16:]) < 110:
+        return False
+    jumps = profile[:-4] - profile[4:]
+    if np.count_nonzero(jumps < -4) > 8:
+        return False
+    # Groups of nearby large derivatives mark a single abrupt change between two plateaus.
+    spans = np.flatnonzero(np.diff(np.r_[False, jumps > 4, False])).reshape(-1, 2)
+    centers = np.array([start + np.argmax(jumps[start:end]) for start, end in spans if end - start <= 8])
+    if len(centers) < 10:
+        return False
+    gaps = np.diff(centers)
+    pitch = np.median(gaps)
+    return bool(9 <= pitch <= 28 and np.sum(abs(gaps - pitch) <= .22 * pitch) >= max(8, .68 * len(gaps))
+                and centers[-1] - centers[0] >= .65 * len(profile))
 
 
 def _guide_patches(image: np.ndarray) -> tuple[int, np.ndarray] | None:

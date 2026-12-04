@@ -1,0 +1,728 @@
+{
+  "reference": "Hand-traced outside edges of fully visible photographic prints in displayed orientation. Coordinates use normalized pixel centers, clockwise from top left. Rounded and torn corners are approximated with four points.",
+  "selection": "All six published Eaton album views and all five Dzhalil display views in the series. The Dzhalil views repeat four physical prints. The fourth view cuts off a second print, so its total is unspecified. All outlines were drawn before scoring either build on their respective collection.",
+  "pages": [
+    {
+      "id": "eaton-1",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_1).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_1%29.jpg",
+      "input_sha256": "a906cf86a70b5d8ac5b089bb830f1f6f967cea835e51f492a5be2043078d0f40",
+      "size": [
+        3500,
+        2767
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 0,
+      "visible_paper": []
+    },
+    {
+      "id": "eaton-2",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_2).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_2%29.jpg",
+      "input_sha256": "ff554faead0941a228a65d9599d9b1444f14dc85d6f41ed4eb46ade033ff59e9",
+      "size": [
+        3500,
+        1948
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 4,
+      "visible_paper": [
+        [
+          [
+            0.1027668,
+            0.2914692
+          ],
+          [
+            0.2687747,
+            0.2962085
+          ],
+          [
+            0.259552,
+            0.7890995
+          ],
+          [
+            0.088274,
+            0.7796209
+          ]
+        ],
+        [
+          [
+            0.3017128,
+            0.2985782
+          ],
+          [
+            0.4940711,
+            0.3080569
+          ],
+          [
+            0.4848485,
+            0.8199052
+          ],
+          [
+            0.2898551,
+            0.8080569
+          ]
+        ],
+        [
+          [
+            0.5349144,
+            0.2819905
+          ],
+          [
+            0.7140975,
+            0.2725118
+          ],
+          [
+            0.7220026,
+            0.7796209
+          ],
+          [
+            0.5467721,
+            0.7867299
+          ]
+        ],
+        [
+          [
+            0.7628458,
+            0.2819905
+          ],
+          [
+            0.9380764,
+            0.2843602
+          ],
+          [
+            0.9341238,
+            0.7796209
+          ],
+          [
+            0.7602108,
+            0.7796209
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "eaton-3",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_3).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_3%29.jpg",
+      "input_sha256": "73d367b500e4834ce115c5a56854c0eadc8965efdf3091458eed68af86ed8256",
+      "size": [
+        3500,
+        1943
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 4,
+      "visible_paper": [
+        [
+          [
+            0.0724638,
+            0.2826603
+          ],
+          [
+            0.2371542,
+            0.2992874
+          ],
+          [
+            0.2226614,
+            0.7695962
+          ],
+          [
+            0.0566535,
+            0.7505938
+          ]
+        ],
+        [
+          [
+            0.2555995,
+            0.280285
+          ],
+          [
+            0.4440053,
+            0.2874109
+          ],
+          [
+            0.4374177,
+            0.7719715
+          ],
+          [
+            0.2476943,
+            0.760095
+          ]
+        ],
+        [
+          [
+            0.5401845,
+            0.304038
+          ],
+          [
+            0.7193676,
+            0.2945368
+          ],
+          [
+            0.7259552,
+            0.7719715
+          ],
+          [
+            0.5454545,
+            0.7790974
+          ]
+        ],
+        [
+          [
+            0.770751,
+            0.280285
+          ],
+          [
+            0.9499341,
+            0.280285
+          ],
+          [
+            0.9499341,
+            0.7743468
+          ],
+          [
+            0.7720685,
+            0.7790974
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "eaton-4",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_4).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_4%29.jpg",
+      "input_sha256": "879e05cd85e2d7374a4c29a8451ab52d273e1bbd08fbcbb2af7b39ca07228411",
+      "size": [
+        3500,
+        1938
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 5,
+      "visible_paper": [
+        [
+          [
+            0.0816864,
+            0.2642857
+          ],
+          [
+            0.226614,
+            0.2714286
+          ],
+          [
+            0.2279315,
+            0.5547619
+          ],
+          [
+            0.0764163,
+            0.547619
+          ]
+        ],
+        [
+          [
+            0.0803689,
+            0.597619
+          ],
+          [
+            0.2160738,
+            0.602381
+          ],
+          [
+            0.2147563,
+            0.8547619
+          ],
+          [
+            0.0750988,
+            0.8547619
+          ]
+        ],
+        [
+          [
+            0.2832675,
+            0.2904762
+          ],
+          [
+            0.4479578,
+            0.3
+          ],
+          [
+            0.4413702,
+            0.7785714
+          ],
+          [
+            0.2766798,
+            0.7690476
+          ]
+        ],
+        [
+          [
+            0.5388669,
+            0.302381
+          ],
+          [
+            0.7325428,
+            0.302381
+          ],
+          [
+            0.7312253,
+            0.7952381
+          ],
+          [
+            0.5362319,
+            0.7928571
+          ]
+        ],
+        [
+          [
+            0.7588933,
+            0.3119048
+          ],
+          [
+            0.9314888,
+            0.3071429
+          ],
+          [
+            0.9367589,
+            0.7833333
+          ],
+          [
+            0.7667984,
+            0.7928571
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "eaton-5",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_5).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cb/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_5%29.jpg",
+      "input_sha256": "a2183a78b498df359f58616ce54ca438f82aa159d1a73b5bd8c72c12e7744445",
+      "size": [
+        3500,
+        1943
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 5,
+      "visible_paper": [
+        [
+          [
+            0.0329381,
+            0.3230404
+          ],
+          [
+            0.1673254,
+            0.3230404
+          ],
+          [
+            0.1646904,
+            0.736342
+          ],
+          [
+            0.030303,
+            0.7315914
+          ]
+        ],
+        [
+          [
+            0.1778656,
+            0.3230404
+          ],
+          [
+            0.3096179,
+            0.3230404
+          ],
+          [
+            0.3109354,
+            0.736342
+          ],
+          [
+            0.1778656,
+            0.736342
+          ]
+        ],
+        [
+          [
+            0.3241107,
+            0.3230404
+          ],
+          [
+            0.455863,
+            0.3230404
+          ],
+          [
+            0.455863,
+            0.736342
+          ],
+          [
+            0.3227931,
+            0.7339667
+          ]
+        ],
+        [
+          [
+            0.5335968,
+            0.3182898
+          ],
+          [
+            0.7035573,
+            0.3301663
+          ],
+          [
+            0.6956522,
+            0.7695962
+          ],
+          [
+            0.5270092,
+            0.7577197
+          ]
+        ],
+        [
+          [
+            0.7694335,
+            0.2921615
+          ],
+          [
+            0.9222661,
+            0.2945368
+          ],
+          [
+            0.9183136,
+            0.807601
+          ],
+          [
+            0.7667984,
+            0.8052257
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "eaton-6",
+      "source": "https://commons.wikimedia.org/wiki/File:Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_(page_6).jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9c/Album_of_Eaton_family_snapshots_-_DPLA_-_9cabbfbcc3f25061f7ba2b62f4460f30_%28page_6%29.jpg",
+      "input_sha256": "7bf1d89dd42cc3f0b8e3e22b179cf8827c05364c11d1e95d98d2c0d8e70cfd61",
+      "size": [
+        3500,
+        1928
+      ],
+      "credit": "Eaton family, Colorado State University Libraries",
+      "license": "Public domain",
+      "count": 2,
+      "visible_paper": [
+        [
+          [
+            0.1699605,
+            0.4258373
+          ],
+          [
+            0.3135705,
+            0.4258373
+          ],
+          [
+            0.3096179,
+            0.6889952
+          ],
+          [
+            0.1699605,
+            0.6889952
+          ]
+        ],
+        [
+          [
+            0.312253,
+            0.215311
+          ],
+          [
+            0.4532279,
+            0.2129187
+          ],
+          [
+            0.4532279,
+            0.4138756
+          ],
+          [
+            0.312253,
+            0.4210526
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "kaz-1",
+      "source": "https://commons.wikimedia.org/wiki/File:Dzhalil_family_album_(2024-02-15)_01.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9d/Dzhalil_family_album_%282024-02-15%29_01.jpg",
+      "input_sha256": "40df5225de78120c793bd5b4baa89ca2905ccdc64afa405c7a2d604f3cc74da0",
+      "size": [
+        5152,
+        3864
+      ],
+      "credit": "Vyacheslav Kirillin",
+      "license": "CC BY-SA 4.0",
+      "count": 4,
+      "visible_paper": [
+        [
+          [
+            0.1172596,
+            0.3040422
+          ],
+          [
+            0.2727273,
+            0.2917399
+          ],
+          [
+            0.2555995,
+            0.6766257
+          ],
+          [
+            0.1014493,
+            0.6660808
+          ]
+        ],
+        [
+          [
+            0.5401845,
+            0.28471
+          ],
+          [
+            0.6389987,
+            0.2829525
+          ],
+          [
+            0.6350461,
+            0.4622144
+          ],
+          [
+            0.5375494,
+            0.4622144
+          ]
+        ],
+        [
+          [
+            0.6455863,
+            0.3813708
+          ],
+          [
+            0.740448,
+            0.3796134
+          ],
+          [
+            0.743083,
+            0.5184534
+          ],
+          [
+            0.6416337,
+            0.5202109
+          ]
+        ],
+        [
+          [
+            0.7562582,
+            0.4393673
+          ],
+          [
+            0.8945982,
+            0.4376098
+          ],
+          [
+            0.9025033,
+            0.685413
+          ],
+          [
+            0.7575758,
+            0.6783831
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "kaz-2",
+      "source": "https://commons.wikimedia.org/wiki/File:Dzhalil_family_album_(2024-02-15)_02.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f1/Dzhalil_family_album_%282024-02-15%29_02.jpg",
+      "input_sha256": "53b446f7a1e5b3d203b1509f599891b22b23fbcd98fd7211ce9dfff4266711b5",
+      "size": [
+        5152,
+        3864
+      ],
+      "credit": "Vyacheslav Kirillin",
+      "license": "CC BY-SA 4.0",
+      "count": 3,
+      "visible_paper": [
+        [
+          [
+            0.1146245,
+            0.0281195
+          ],
+          [
+            0.345191,
+            0.029877
+          ],
+          [
+            0.3359684,
+            0.456942
+          ],
+          [
+            0.1119895,
+            0.4551845
+          ]
+        ],
+        [
+          [
+            0.3583663,
+            0.2636204
+          ],
+          [
+            0.5744401,
+            0.2636204
+          ],
+          [
+            0.5770751,
+            0.5869947
+          ],
+          [
+            0.3544137,
+            0.5869947
+          ]
+        ],
+        [
+          [
+            0.6073781,
+            0.4024605
+          ],
+          [
+            0.9077734,
+            0.3954306
+          ],
+          [
+            0.9209486,
+            0.9472759
+          ],
+          [
+            0.6126482,
+            0.9472759
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "kaz-3",
+      "source": "https://commons.wikimedia.org/wiki/File:Dzhalil_family_album_(2024-02-15)_03.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/de/Dzhalil_family_album_%282024-02-15%29_03.jpg",
+      "input_sha256": "dc31f4bc266c2c9687c898f40a802d3ea8f2117f506794af20daf705786aede0",
+      "size": [
+        3864,
+        5152
+      ],
+      "credit": "Vyacheslav Kirillin",
+      "license": "CC BY-SA 4.0",
+      "count": 2,
+      "visible_paper": [
+        [
+          [
+            0.0569745,
+            0.1885125
+          ],
+          [
+            0.497053,
+            0.1811487
+          ],
+          [
+            0.4872299,
+            0.6480118
+          ],
+          [
+            0.0589391,
+            0.6494845
+          ]
+        ],
+        [
+          [
+            0.5284872,
+            0.4388807
+          ],
+          [
+            0.9587426,
+            0.4344624
+          ],
+          [
+            0.9724951,
+            0.7952872
+          ],
+          [
+            0.5265226,
+            0.7923417
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "kaz-4",
+      "source": "https://commons.wikimedia.org/wiki/File:Dzhalil_family_album_(2024-02-15)_04.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/26/Dzhalil_family_album_%282024-02-15%29_04.jpg",
+      "input_sha256": "9e42939c935e2be6e7ed6bffd44860fd72d59d8c9d640f71662056b269163d4b",
+      "size": [
+        3864,
+        5152
+      ],
+      "credit": "Vyacheslav Kirillin",
+      "license": "CC BY-SA 4.0",
+      "count": null,
+      "visible_paper": [
+        [
+          [
+            0.1905697,
+            0.2253314
+          ],
+          [
+            0.827112,
+            0.2164948
+          ],
+          [
+            0.8290766,
+            0.8792342
+          ],
+          [
+            0.1807466,
+            0.8674521
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "kaz-5",
+      "source": "https://commons.wikimedia.org/wiki/File:Dzhalil_family_album_(2024-02-15)_05.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Dzhalil_family_album_%282024-02-15%29_05.jpg",
+      "input_sha256": "cddf572f64a4d111d0b3cf4b1f1d6e054c167f9f847eab2a30ad02991f2c7c35",
+      "size": [
+        3864,
+        5152
+      ],
+      "credit": "Vyacheslav Kirillin",
+      "license": "CC BY-SA 4.0",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.1846758,
+            0.0751105
+          ],
+          [
+            0.8978389,
+            0.0736377
+          ],
+          [
+            0.9017682,
+            0.910162
+          ],
+          [
+            0.1650295,
+            0.8807069
+          ]
+        ]
+      ]
+    }
+  ]
+}

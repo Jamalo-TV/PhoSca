@@ -3,7 +3,64 @@ import numpy as np
 import pytest
 
 from app.pipeline.geometry import order_quad_cyclic
-from app.pipeline.reference_target import reference_print_outline
+from app.pipeline.reference_target import is_margin_gray_scale, reference_print_outline
+
+
+def test_margin_gray_scale_requires_neutral_regular_steps_across_the_strip():
+    scan = np.full((450, 600, 3), 56, np.uint8)
+    box = np.float32([[80, 2], [479, 2], [479, 25], [80, 25]])
+    pixels = scan[2:26, 80:480]
+    steps = np.repeat(np.linspace(249, 18, 20), 20).astype(np.uint8)
+    pixels[:] = steps[None, :, None]
+    for turns in range(4):
+        image = np.rot90(scan, turns)
+        coords = box.copy()
+        size = np.float32(scan.shape[1::-1]) - 1
+        for _ in range(turns):
+            coords = np.column_stack((coords[:, 1], size[0] - coords[:, 0]))
+            size = size[::-1]
+        assert is_margin_gray_scale(image, coords / size)
+    assert not is_margin_gray_scale(np.roll(scan, 180, axis=0), (box + [0, 180]) / [599, 449])
+    wide = np.pad(scan, ((0, 0), (0, 33000), (0, 0)))
+    assert is_margin_gray_scale(wide, box / np.float32([33599, 449]))
+
+    def recognized():
+        return is_margin_gray_scale(scan, box / np.float32([599, 449]))
+
+    # A panorama can have a smooth exposure gradient or a row of equally spaced photographic panels.
+    pixels[:] = np.linspace(249, 18, 400).astype(np.uint8)[None, :, None]
+    assert not recognized()
+    pixels[:] = steps[None, :, None]
+    pixels[:6] = np.random.default_rng(5).integers(0, 255, (6, 400, 1), dtype=np.uint8)
+    assert not recognized()
+    pixels[:] = steps[None, :, None]
+    pixels[::2] = 80
+    assert not recognized()
+    pixels[:] = steps[None, :, None]
+    pixels[:, :, 2] = 182
+    assert not recognized()
+    pixels[:] = np.tile([240] * 20 + [20] * 20, 10)[None, :, None]
+    assert not recognized()
+
+
+def test_capture_scale_rejected_even_when_the_detector_flags_its_aspect_ratio(monkeypatch):
+    from app.config import Settings
+    from app.pipeline import segmentation
+
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost",
+                        ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=False)
+    source = np.full((480, 700, 3), 90, np.uint8)
+    source[10:35, 75:575] = np.repeat(np.linspace(247, 20, 20), 25).astype(np.uint8)[None, :, None]
+    def proposal(y, valid):
+        polygon = [{"x": x / 699, "y": j / 479} for x, j in ((75, y), (574, y), (574, y + 24), (75, y + 24))]
+        return segmentation.SegmentationDetection({}, {"polygon": polygon}, .9, 20, valid, [])
+    ruler, photo = proposal(10, False), proposal(120, True)
+    initial = segmentation.SegmentationResult([ruler, photo], {})
+    monkeypatch.setattr(segmentation, "_segment_album_page", lambda *_: initial)
+    monkeypatch.setattr(segmentation, "_refine_source_contours", lambda _, result, *_args: result)
+    result = segmentation.segment_album_page(np.zeros_like(source), settings, source_image=source)
+    assert result.detections == [photo]
+    assert result.metadata["gray_scale_rejections"] == {0: ruler.mask["polygon"]}
 
 
 @pytest.mark.parametrize("rotate", [False, True])
