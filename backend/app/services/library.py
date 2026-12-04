@@ -21,6 +21,7 @@ from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, crop_validation_profile, segmentation_inference_error, transformer_run_matches
 from app.pipeline.geometry import normalized_polygon_overlap
 from app.pipeline.model_registry import artifact_digest
+from app.pipeline.print_edges import PRINT_EDGE_CONFIRMATION_REQUIRED
 from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
 from app.pipeline.source_footprint import jpeg_digest, matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
@@ -222,6 +223,18 @@ def _supported_source_crop(
     ratio_bound = aspect.get("projected_ratio_error_bound")
     near_flat = ((isinstance(variation, (int, float)) and 1 <= variation <= 1.05)
                  or (isinstance(ratio_bound, (int, float)) and 0 <= ratio_bound <= .04))
+    lines = correction.get("paper_line_refinement") or {}
+    if (isinstance(lines, dict) and lines.get("exposed_photograph") is True and lines.get("stable_sides") == 4
+            and transformer_verified and not mask.get("transformer_ownership_conflict") and near_flat
+            and neighbor_quads is not None and photo.segmentation_confidence >= .80
+            and (correction.get("orientation") or {}).get("decision") == "advisory_preserve"
+            and reasons <= FOOTPRINT_REASONS | {PRINT_EDGE_CONFIRMATION_REQUIRED, "PRINT_BOUNDARY_AMBIGUOUS"}
+            and proposal_iou >= .90 and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .90
+            and is_sha256(lines.get("model_sha256"))
+            and lines["model_sha256"] == crop_validation_profile(settings).get("paper_line_model_sha256")
+            and matches_source_footprint(correction.get("paper_line_receipt"), full, page_hash,
+                                         correction["untrimmed_path"], neighbor_quads, max_neighbor_overlap=.03)):
+        return True
     if (isinstance(footprint, dict) and footprint and near_flat and neighbor_quads is not None and photo.segmentation_confidence >= .70
             and (correction.get("orientation") or {}).get("decision") == "advisory_preserve"
             and full.get("reason_codes") and _outline_iou(mask.get("polygon"), fitted) >= (.97 if chromatic else .95)

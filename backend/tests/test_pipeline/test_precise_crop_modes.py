@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -22,6 +24,60 @@ def _rect(x1, y1, x2, y2):
 
 def _crop(image, box, mask=None, **kwargs):
     return correct_photo_crop(image, box, mask, auto_orient=False, protect_regions=False, **kwargs)
+
+
+def test_learned_edges_recover_outer_paper_and_respect_neighbors_and_measured_edges(tmp_path):
+    pytest.importorskip("onnxruntime")
+    from app.pipeline.paper_lines import locate_paper_lines
+
+    manifest = Path(__file__).resolve().parents[3] / "models" / "manifest.json"
+    page = np.full((320, 420, 3), 47, np.uint8)
+    paper = _rect(70, 60, 330, 250)
+    page[60:251, 70:331] = 219
+    page[73:238, 84:317] = np.random.default_rng(5).integers(0, 160, (165, 233, 3), dtype=np.uint8)
+    seed = np.float32([[77, 67], [324, 68], [321, 243], [76, 244]])
+    found, evidence = locate_paper_lines(page, seed, [], manifest)
+    assert evidence["stable_sides"] == 4 and evidence["applied"]
+    assert np.max(abs(found - paper)) < 1
+    kept, evidence = locate_paper_lines(page, seed, [], manifest, keep_measured=True)
+    assert not evidence["applied"] and np.array_equal(kept, seed)
+    assert locate_paper_lines(page, seed, [_rect(326, 70, 377, 224)], manifest) is None
+    assert locate_paper_lines(page, seed, [], tmp_path / "manifest.json") is None
+
+
+def test_manual_corners_bypass_the_learned_paper_estimator(monkeypatch, tmp_path):
+    def unexpected(*args, **kwargs):
+        pytest.fail("An operator's saved corners reached automatic paper refinement")
+
+    monkeypatch.setattr("app.pipeline.perspective.locate_paper_lines", unexpected)
+    page = np.full((220, 280, 3), 100, np.uint8)
+    vertices = _vertices(_rect(45, 50, 222, 171), page)
+    result = _crop(page, {}, {"source": "yolo_seg_mask", "warp_quad": vertices, "polygon": vertices},
+                   dual_mode=True, allow_border_expansion=False, paper_model_manifest=tmp_path / "manifest.json")
+    assert np.allclose(
+        [[v["x"], v["y"]] for v in result.metadata["warp_quad"]], [[v["x"], v["y"]] for v in vertices],
+    )
+
+
+def test_agreement_on_an_inner_motif_cannot_clip_a_wide_pale_rim(monkeypatch, tmp_path):
+    from app.pipeline import paper_lines
+
+    class StrongestContrast:
+        def run(self, names, inputs):
+            gray = inputs["edge_strips"].mean(axis=1)
+            changes = np.abs(np.diff(gray, axis=1))
+            columns = np.rint(paper_lines._COLUMNS).astype(int)
+            return [np.argmax(changes[:, :, columns], axis=1).astype(np.float32) + .5]
+
+    monkeypatch.setattr(paper_lines, "_load", lambda *args: (StrongestContrast(), "a" * 64))
+    manifest = tmp_path / "manifest.json"
+    manifest.touch()
+    manifest.with_name(paper_lines.MODEL).touch()
+    page = np.full((320, 420, 3), 244, np.uint8)
+    paper = _rect(70, 60, 330, 250)
+    page[60:251, 70:331] = 235
+    page[76:235, 86:315] = 45
+    assert paper_lines.locate_paper_lines(page, paper, [], manifest) is None
 
 
 @pytest.mark.parametrize("continues,manual", [(False, False), (True, False), (True, True)])

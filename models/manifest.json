@@ -37,6 +37,13 @@
       "training_run": "physical_print_camera_480",
       "training_data": "434 previous training pages, 90 color layouts and 260 staged camera views using training-only album sides and CC0 background materials"
     },
+    "print-edge-lines.onnx": {
+      "sha256": "416b9d6a7e467d08266f9042429e8914f9e003b4184592afe0f2f06017fd9d54",
+      "input": { "layout": "NCHW", "width": 160, "height": 64, "batch": 12 },
+      "license": "PhoSca project license; trained from scratch. Source provenance in print-edge-lines.training.json.",
+      "training_run": "physical_paper_edge_strips",
+      "training_data": "89447 perturbed side strips from 1040 distinct public training images including synthetic sleeves, paper mounts, borders and shadows. Checkpoint selected using 7000 strips from 80 separate validation images."
+    },
     "mixed-legacy-512.onnx": {
       "sha256": "1e95a1a90ff897df7099ff80675186ec1d8145f7bb07559fe918b3dd3a6db748",
       "license": "AGPL-3.0-only (local Ultralytics YOLO11n-seg generalized mixed-album model)",

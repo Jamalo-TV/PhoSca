@@ -39,6 +39,16 @@ def measure_source_footprint(image: np.ndarray, mode: dict, source_hash: str, ou
     if points is None or not mode.get("page_to_output") or not is_sha256(source_hash) or not is_sha256(output_hash):
         return None
     quad = normalized_vertices_to_pixels(points, *image.shape[1::-1])
+    backing = localized_paper_backing(image, quad)
+    if backing is None:
+        return None
+    return crop_asset_receipt(mode, source_hash, output_hash) | {
+        "chromatic_backing": bool(np.linalg.norm(backing[1:] - 128.) >= 12.),
+    }
+
+
+def localized_paper_backing(image: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
+    """Measure the exterior material only when all four transitions occur at the supplied edges."""
     shortest = np.min(np.linalg.norm(quad - np.roll(quad, 1, axis=0), axis=1))
     depth = np.clip(.016 * shortest, 2., 8.)
     offsets = np.arange(-8, 6, dtype=np.float32)
@@ -65,9 +75,7 @@ def measure_source_footprint(image: np.ndarray, mode: dict, source_hash: str, ou
     if (supported.mean(axis=1).min() < .85 or localized.mean(axis=1).min() < .70
             or np.round(np.percentile(exterior, 85, axis=1), 1).max() > 14.):
         return None
-    return crop_asset_receipt(mode, source_hash, output_hash) | {
-        "chromatic_backing": bool(np.linalg.norm(backing[1:] - 128.) >= 12.),
-    }
+    return backing
 
 
 @lru_cache(maxsize=512)

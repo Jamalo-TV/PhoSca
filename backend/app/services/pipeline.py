@@ -481,6 +481,7 @@ async def perspective_correction_task_logic(
             measured_page_references=measured_references,
             neighbor_masks=neighbor_masks,
             page_substrate=page_substrate,
+            paper_model_manifest=settings.model_manifest_path,
         )
         corrected = crop_result.image
         correction_metadata = crop_result.metadata
@@ -609,6 +610,10 @@ async def perspective_correction_task_logic(
         )
         if footprint:
             correction_metadata["source_footprint"] = footprint
+        if (correction_metadata.get("paper_line_refinement") or {}).get("exposed_photograph"):
+            correction_metadata["paper_line_receipt"] = crop_asset_receipt(
+                full_mode, photo.page.file_hash_sha256, untrimmed_asset.content_sha256,
+            )
         if photo.segmentation_mask.get("transformer_proposal_polygon"):
             correction_metadata["transformer_crop_receipt"] = crop_asset_receipt(
                 full_mode, photo.page.file_hash_sha256, untrimmed_asset.content_sha256,

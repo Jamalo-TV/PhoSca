@@ -464,6 +464,47 @@ def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path,
     assert not accepted()
 
 
+def test_paper_lines_clear_only_the_verified_asset_and_preserve_content_warnings(tmp_path):
+    from app.config import Settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.pipeline.model_registry import sha256
+    from app.pipeline.paper_lines import MODEL
+    from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
+    from app.pipeline.source_footprint import crop_asset_receipt
+    from app.services.library import _supported_source_crop
+
+    manifest = Path(__file__).resolve().parents[3] / "models" / "manifest.json"
+    settings = Settings(MODEL_MANIFEST_PATH=manifest, ENABLE_PRECISE_PHOTO_CROPS=True)
+    path = tmp_path / "saved.jpg"
+    path.write_bytes(Path("data/golden_fixtures/page_04.jpg").read_bytes())
+    quad = [{"x": x, "y": y} for x, y in ((.1, .1), (.8, .1), (.8, .7), (.1, .7))]
+    mode = {"status": "review_needed", "reason_codes": ["PRINT_EDGE_CONFIRMATION_REQUIRED"], "warp_quad": quad,
+            "page_to_output": [[1, 0, -8], [0, 1, -6], [0, 0, 1]], "shape": {"width": 320, "height": 230}}
+    lines = {"exposed_photograph": True, "stable_sides": 4, "model_sha256": sha256(manifest.with_name(MODEL))}
+    source = "a" * 64
+    correction = {"status": "completed", "untrimmed_path": str(path), "crop_modes": {"full_print": mode},
+                  "orientation": {"decision": "advisory_preserve"}, "protected_regions": {"passed": True},
+                  "quad_validation": {"local_scale_variation": 1.02}, "paper_line_refinement": lines,
+                  "paper_line_receipt": crop_asset_receipt(mode, source, sha256(path))}
+    photo = ExtractedPhoto(storage_path=str(path), geometry_valid=True, status=PhotoStatus.review_needed,
+                           segmentation_confidence=.95, enhancement_applied={"correction": correction},
+                           segmentation_mask={"source": "rf_detr_mask", "polygon": quad, "transformer_proposal_polygon": quad})
+
+    def accepted(neighbors):
+        return _supported_source_crop(photo, settings, page_hash=source, neighbor_quads=neighbors, transformer_verified=True)
+
+    assert accepted([])
+    assert not accepted([quad])
+    mode["reason_codes"].append(MATCHING_FORM_PRINT)
+    assert not accepted([])
+    mode["reason_codes"].pop()
+    lines["model_sha256"] = "0" * 64
+    assert not accepted([])
+    lines["model_sha256"] = sha256(manifest.with_name(MODEL))
+    path.write_bytes(b"changed output")
+    assert not accepted([])
+
+
 def test_chromatic_source_receipt_checks_current_neighbors_warp_and_jpeg(tmp_path):
     from hashlib import sha256
     import cv2

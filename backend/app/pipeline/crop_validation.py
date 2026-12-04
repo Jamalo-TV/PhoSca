@@ -14,10 +14,11 @@ from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.confidence import is_sha256, load_confidence_calibration
 from app.pipeline.decisions import ReviewReason
 from app.pipeline.model_registry import layout_refiner_name, load_model_manifest, sha256
+from app.pipeline.paper_lines import MODEL as PAPER_LINE_MODEL
 from app.pipeline.protected_regions import HAAR_MAX_DIM
 from app.pipeline.segmentation_filter import DETECTION_MAX_DIM, SOURCE_CONTOUR_REVISION
 
-CROP_VALIDATION_SCHEMA = 33
+CROP_VALIDATION_SCHEMA = 34
 CROP_VALIDATION_UNAVAILABLE = "CROP_VALIDATION_UNAVAILABLE"
 
 
@@ -62,6 +63,9 @@ def crop_validation_profile(settings: Settings) -> dict:
     return {
         "pipeline_version": settings.pipeline_version,
         "precise_photo_crops": settings.enable_precise_photo_crops,
+        "paper_line_model_sha256": (
+            _optional_hash(settings.model_manifest_path.with_name(PAPER_LINE_MODEL)) if settings.enable_precise_photo_crops else None
+        ),
         "crop_sampling": OWNED_BILINEAR if settings.enable_precise_photo_crops else None,
         "page_plane_preview": 3 if settings.enable_precise_photo_crops else None,
         "print_boundary": 8 if settings.enable_precise_photo_crops else None,

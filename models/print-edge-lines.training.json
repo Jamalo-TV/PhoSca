@@ -1,0 +1,34 @@
+{
+  "architecture": "Four-level convolutional encoder-decoder with channels 12, 20, 32, 48, bilinear decoding and horizontal pooling. Output is the outer paper edge position in 20 longitudinal bins.",
+  "initialization": "Random weights, no pretrained model",
+  "base_training_record": "album-prints-camera.training.json",
+  "additional_material": "Generated plastic pocket pages and synthetic photographic prints with optional mounts, sleeve seams, faint stock, borders, shadows and glare. Photographic texture came from the same split as the generated print.",
+  "split_by": "SHA-256 of complete page images. Duplicate images removed within each split, disjoint train and validation sets asserted before fitting.",
+  "training": {
+    "unique_pages": 1040,
+    "edge_strips": 89447,
+    "sorted_source_hash_list_sha256": "b5310ed36af948ffb9c62920a05504db0ad3c893074b27e4305983e31077a676",
+    "generator_seed": 228901,
+    "network_seed": 1074,
+    "epochs": 15,
+    "optimizer": "AdamW, cosine learning rate schedule from 0.0014, batch size 120",
+    "loss": "Cross-entropy against a Gaussian transverse edge target, evaluated on the central 16 longitudinal bins"
+  },
+  "validation": {
+    "unique_pages": 80,
+    "edge_strips": 7000,
+    "sorted_source_hash_list_sha256": "a1e6e9920894421cbb7bb6913023b706c7adad50f23da29a4127c8db8a5adc29",
+    "generator_seed": 993158,
+    "selected_epoch_zero_based": 14,
+    "mean_of_median_strip_errors_px": 0.4314,
+    "p90_of_median_strip_errors_px": 0.8093
+  },
+  "export": {
+    "opset": 17,
+    "checkpoint_sha256": "d6d40c27aecb3584bfdaf1c3c551e0c551e680f8e70fd742db4cb128b3e4e5bf",
+    "onnx_sha256": "416b9d6a7e467d08266f9042429e8914f9e003b4184592afe0f2f06017fd9d54",
+    "bytes": 439437,
+    "export_parity_edge_locations": 2400,
+    "largest_cpu_export_difference_px": 0.00001145
+  }
+}

@@ -28,6 +28,7 @@ from app.pipeline.geometry import (
 from app.pipeline.image_ops import normalized_box_to_pixels, save_jpeg
 from app.pipeline.motif_boundary import close_motif_outline, motif_outline_corners_supported, trace_motif_boundary
 from app.pipeline.orientation import correct_photo_orientation, rotate_image
+from app.pipeline.paper_lines import locate_paper_lines
 from app.pipeline.page_plane import (
     PRINT_ASPECT_REFERENCE_REVIEW,
     MeasuredPrintReference,
@@ -1375,6 +1376,7 @@ def correct_photo_crop(
     measured_page_references: list[MeasuredPrintReference] | None = None,
     neighbor_masks: list[dict] | None = None,
     page_substrate: PageSubstrateModel | None = None,
+    paper_model_manifest: Path | None = None,
 ) -> CropResult:
     height, width = page_image.shape[:2]
     mask = mask or {}
@@ -1410,6 +1412,36 @@ def correct_photo_crop(
     src_points, quad_metrics = inspection.quad, inspection.metrics
     boundary_refinement, full_reasons = inspection.boundary, inspection.reasons.copy()
     protection, corner_mount_detected = inspection.protection, inspection.corner_mount
+    line_evidence = None
+    if (dual_mode and not manual and paper_model_manifest is not None and not measured_edge
+            and mask.get("source") in {"yolo_seg_mask", "rf_detr_mask"}
+            and not mask.get("warp_quad") and not mask.get("transformer_ownership_conflict")
+            and not inspection.rounded_stock and not corner_mount_detected and protection["passed"]
+            and not boundary_refinement.get("faint_outer_paper")
+            and not set(full_reasons) & {"PRINT_POSSIBLY_OCCLUDED", "PRINT_INTERIOR_SEAM_DETECTED"}):
+        # A second estimate must not displace four paper edges already measured in the original pixels.
+        measured_sides = [boundary_refinement.get(side) or {} for side in ("top", "right", "bottom", "left")]
+        keep_measured = not full_reasons and all(
+            edge.get("ambiguous") is False and edge.get("support", 0) >= .65 for edge in measured_sides
+        )
+        located = locate_paper_lines(page_image, src_points, neighbor_polygons, paper_model_manifest,
+                                     keep_measured=keep_measured)
+        if located is not None:
+            fitted, evidence = located
+            if not evidence["applied"]:
+                line_evidence = evidence
+            elif (fitted_protection := validate_protected_regions(fitted, regions, width=width, height=height))["passed"]:
+                try:
+                    measured_metrics = _validate_quad(fitted, width, height)
+                except ValueError:
+                    pass
+                else:
+                    src_points, quad_metrics, protection = fitted, measured_metrics, fitted_protection
+                    line_evidence = evidence
+                    # The classical edge scores describe the old outline.
+                    boundary_refinement = {}
+                    if PRINT_EDGE_CONFIRMATION_REQUIRED not in full_reasons:
+                        full_reasons.append(PRINT_EDGE_CONFIRMATION_REQUIRED)
     boundary_supports_preview = bool(boundary_refinement and set(full_reasons) <= _CROP_PREVIEW_REASONS and visible is not None)
     target_width, target_height, aspect, aspect_reasons = _crop_dimensions(
         src_points, width, height, metric=dual_mode, camera_matrix=camera_matrix, print_aspect_ratio=print_aspect_ratio,
@@ -1525,9 +1557,11 @@ def correct_photo_crop(
     }
     if dual_mode:
         metadata.update(boundary_refinement=boundary_refinement, aspect_ratio_estimation=aspect)
+        if line_evidence:
+            metadata["paper_line_refinement"] = line_evidence
         if inspection.rounded_stock:
             metadata["rounded_stock_detected"] = True
-        observed = _source_visible_outline(
+        observed = None if line_evidence and line_evidence["applied"] else _source_visible_outline(
             page_image, mask, inspection, visible, neighbor_polygons, neighbor_masks or [],
         )
         if observed is not None:
