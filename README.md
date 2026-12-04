@@ -114,9 +114,10 @@ map in the stored file.
 
 ## ML Models
 
-Place local-only model files under `models/`:
+The default crop pipeline ships with two local ONNX detectors. PhoSca checks a second set of outlines on uncertain album pages and verifies their edges against the scan. The measured accuracy on real album pages still calls for human review. [Crop accuracy and evaluation](docs/CROP_V32_EVALUATION.md)
 
-- `models/yolov8-seg-album.onnx`
+- `models/bundled/yolov8-seg-album.onnx` (default detector, also supported at the existing `models/yolov8-seg-album.onnx` installation path)
+- `models/album-layout-v32.onnx` (album layout detector)
 - `models/photo-orientation.onnx` (optional 0/90/180/270 classifier)
 - `models/paddleocr/`
 

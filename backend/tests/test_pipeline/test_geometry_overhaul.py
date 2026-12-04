@@ -108,7 +108,8 @@ def test_small_weak_proposal_does_not_trigger_classical_with_a_supported_print()
     from app.config import Settings
     from app.pipeline.segmentation import _model_set_risk_reasons
 
-    settings = Settings(enable_precise_photo_crops=True, yolo_confidence_threshold=.70)
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost",
+                        ENABLE_PRECISE_PHOTO_CROPS=True, YOLO_CONFIDENCE_THRESHOLD=.70)
     print_ = _detection({"x1": .1, "y1": .1, "x2": .45, "y2": .45}, .91, family="model")
     ghost = _detection({"x1": .7, "y1": .7, "x2": .8, "y2": .8}, .30, family="model")
     assert _model_set_risk_reasons([print_, ghost], settings, {0: {"score": .78}, 1: {"score": .19}}) == []
@@ -713,8 +714,6 @@ def test_page_31_risky_model_mask_does_not_become_a_duplicate() -> None:
     model_path = Path("models/yolov8-seg-album.onnx")
     manifest_path = Path("models/manifest.json")
     image_path = Path("data/golden_fixtures/page_31.jpg")
-    if not model_path.is_file() or not image_path.is_file():
-        pytest.skip("Registered model and locked page_31 fixture are required.")
     image, _ = prepare_for_cutout(cv2.imread(str(image_path), cv2.IMREAD_COLOR))
     settings = Settings(
         DATABASE_URL="sqlite+aiosqlite:///./geometry-test.db",

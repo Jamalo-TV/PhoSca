@@ -186,6 +186,17 @@ def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_rou
     if all(edge.get("exterior_stock_band") and "observed_rim_lab" not in edge
            and not edge.get("matched_print_rim") for edge in sides):
         return False
+    motif = (correction.get("crop_modes") or {}).get("image_only") or {}
+    trim = correction.get("border_trim") or {}
+    if (trim.get("method") == "fitted_print_edges_v3" and motif.get("geometry_status") != "ready"
+            and motif.get("status") != "ready" and "IMAGE_BOUNDARY_UNCERTAIN" in (motif.get("reason_codes") or [])):
+        # Two opposite paper rims can survive a warp that clips the perpendicular rims at the image.
+        edges = trim.get("edges") or {}
+        confirmed = {side for side, edge in edges.items() if edge.get("is_physical_border")}
+        missing = {side for side, edge in edges.items() if "NO_SUPPORTED_PHYSICAL_BORDER" in (edge.get("reason_codes") or [])}
+        if ((confirmed == {"left", "right"} and missing == {"top", "bottom"})
+                or (confirmed == {"top", "bottom"} and missing == {"left", "right"})):
+            return False
     independent = (
         proposal_iou >= .90 and _outline_iou(mask.get("corroborated_print_polygon"), fitted) >= .97
         and sum((edge.get("support") or 0) >= .80 for edge in sides) >= 3
@@ -217,10 +228,8 @@ def _supported_source_crop(photo: ExtractedPhoto, settings: Settings, layout_rou
                | set(full.get("reason_codes") or []))
     if reasons - allowed or not reasons or not full.get("reason_codes"):
         return False
-    motif = (correction.get("crop_modes") or {}).get("image_only") or {}
     measured_border = ((motif.get("geometry_status") == "ready" or motif.get("status") == "ready")
-                       and (correction.get("border_trim") or {}).get("method") == "fitted_print_edges_v3"
-                       and (correction.get("border_trim") or {}).get("applied") is True
+                       and trim.get("method") == "fitted_print_edges_v3" and trim.get("applied") is True
                        and _outline_iou(proposal, motif.get("warp_quad")) >= .95)
     measured = ((proposal_iou >= .95 or measured_border) and correction.get("refined_visibility_source") == "physical_print_boundary"
             and full.get("sampling") == OWNED_BILINEAR

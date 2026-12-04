@@ -8,6 +8,8 @@ The customer gallery can clear a source JPEG for export when independent measure
 
 The layout model started from the existing PhoSca album checkpoint. Its training split contained 75 existing development pages and 120 generated album layouts composed exclusively from prints on those pages. The separate development validation split contained 16 existing pages and 32 generated layouts derived from those 16 pages. The supplied customer test photos were used exclusively for local evaluation.
 
+The existing image bank contains 396 files and 40 same-name polygon annotations. Those annotations already belong to training, validation or the golden regression set. The four historical archive groups with separately verified outlines are also reserved for evaluation.
+
 Both ONNX files are shipped locally and verified against their SHA-256 digests. The model registry records the licenses and the training script checks the ordered data split, source files and starting checkpoint. [Model manifest](../models/manifest.json) · [Model license](../models/AGPL-3.0-LICENSE.txt) · [Training recipe](../scripts/train_layout_refiner.py)
 
 The following PowerShell command reproduces the prepared dataset on a workstation with the original development artifacts. Preparing it reproduced all 486 image and annotation files byte for byte. Omit `--prepare-only` to run the recorded 15-epoch training and ONNX export on a CUDA workstation with Ultralytics.
@@ -38,13 +40,21 @@ A crop passes if a JPEG exists and its footprint matches one reference outline a
 | Correct crops on the eight reported pages | 17/36 (47.2%) | 19/36 (52.8%) |
 | Correct crops individually flagged on the eight reported pages | 17/17 | 15/19 |
 
-The new branch processed all 99 distinct scans without an inference error. The second detector ran on 96 scans and supplied the selected outlines on 21. Eleven countable pages gained the correct count, and two lost it. In the systematic sample, 19 reference prints lacked even a 50% overlap with an output, 16 outputs had no matching print at that threshold, and 14 partially matched prints missed the 90% crop requirement.
+The new branch processed all 99 distinct scans without an inference error. After the last review-only change, all 21 distinct outlined pages ran through the full desktop pipeline again. The 78 count-only results were reused after verifying byte-identical detector code, weights, manifest and settings. The second detector ran on 96 scans and supplied the selected outlines on 21. Eleven countable pages gained the correct count, and two lost it. In the systematic sample, 19 reference prints lacked even a 50% overlap with an output, 16 outputs had no matching print at that threshold, and 14 partially matched prints missed the 90% crop requirement.
 
 Every page in both outlined groups still prompted for review, including both completely correct pages in the systematic group. The two individually unflagged crops in that group were correct. On the eight reported pages, all four individually unflagged crops were correct. The small number of releases prevents a reliable estimate of automatic approval precision.
+
+On the 15 pages measured end-to-end under both versions, median local processing time rose from 3.85 to 4.71 seconds. The 95th-percentile measurements were 8.34 and 8.24 seconds respectively. Both runs used CPU inference. Concurrent workstation load and the small sample limit the timing comparison.
 
 An earlier v32 experiment scored 39/69 and 22/36 in these groups and cleared a handwritten caption as a photo. The selected version improved performance on the separate development and historical archive sets and withheld approval on the caption. It scored lower on both supplied groups than that first experiment. The file-level results and before/after gallery stay in the local evaluation directory alongside the source and label hashes.
 
 The measured result falls short of the requested 99% business target. Keep a person responsible for confirming page completeness and crop boundaries before delivery. Establishing unattended accuracy would require a new independently annotated sample from the intended customer population and assessment of the exported images.
+
+For a separate check after the detector was frozen, four public Princeton album page sides were annotated before inference. At a 2,400-pixel long edge the pipeline located all 17 prints at 85% overlap or better and proposed one extra region. All four pages required review. Fourteen of the 17 matched JPEGs reached 95% overlap with the manually marked paper. The first review policy cleared ten individual JPEGs. Eight reached 95%. Two clipped the lower white border and measured 93.1% and 94.9%. The extra region went to review. The reference boundaries were marked by hand on a single album. [Princeton 1909 album page](https://artmuseum.princeton.edu/art/collections/objects/129854) · [Princeton 1912 album page](https://artmuseum.princeton.edu/art/collections/objects/129868)
+
+An independent synthetic print reproduced this loss in both orientations. With two opposing paper rims visible and both perpendicular rims unsupported, the final review policy requests confirmation when the image boundary is uncertain. Retesting the four Princeton sides withheld both clipped crops and retained all eight correct individual approvals. This was a retest of known failures. A controlled source-image check recovered a 12-pixel rim when the stock-to-backing transition was visible. Identical stock and backing tones left its outer boundary unmeasurable.
+
+The Bibliothèque nationale de France provides 1,000 photographic region labels on 634 pages, described as editorial rectangles. Those labels need verification against visible print edges before use as boundary references. [BnF GallicaPix segmentation dataset](https://api.bnf.fr/index.php/fr/node/2641)
 
 ## Development and regression results
 
@@ -60,3 +70,9 @@ The measured result falls short of the requested 99% business target. Keep a per
 The archive comparisons use the repository's 85% outline-overlap threshold. Two historical pages regressed relative to the first v32 detector selector. One lost a correct detection, and another gained an extra region. The archive references cover outlines only. The synthetic rendering checks compare actual output pixels to known source material.
 
 On the 48 development pages, 50 of 187 candidate JPEGs qualified for automatic approval. All 50 matched a unique print at 95% overlap or better and agreed with an independent rendering of the original pixels. Eight approvals came from real pages and 42 from synthetic pages. Three entire pages qualified and were correct. Requiring agreement between both models where the optical evidence alone was insufficient added three correct approvals.
+
+A separate model experiment added 160 synthetic camera captures with perspective, two-page spreads and paper captions, all derived from the same training split. It improved development from 45 to 46 complete pages out of 48. On the historical archive it lost five correct detections and serious failures rose from 29 to 33. The shipped weights are from the 15-epoch layout training run above.
+
+## Software checks
+
+All 401 backend tests passed in an isolated branch copy with the optional ONNX test dependency installed. All 14 frontend state and restoration tests passed. The web and desktop frontends built successfully, and the Windows desktop backend created an order through its normal local IPC interface using a fresh database.

@@ -275,10 +275,11 @@ async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precis
 def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_path):
     import cv2
     import numpy as np
-    from app.config import get_settings
+    from app.config import Settings
     from app.models import ExtractedPhoto, PhotoStatus
     from app.services.library import _supported_source_crop
 
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
     outline = [{"x": x, "y": y} for x, y in [(0.1, 0.2), (0.8, 0.2), (0.8, 0.7), (0.1, 0.7)]]
     sides = {name: {"support": .9, "corner_support": .9} for name in ("top", "right", "bottom", "left")}
     sides["top"]["corner_support"] = .1
@@ -300,11 +301,11 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert cv2.imwrite(path, paper)
     for key in ("mirrored_print_polygon", "corroborated_print_polygon"):
         photo.segmentation_mask[key] = [{**p, "x": p["x"] + .1} for p in outline]
-        assert not _supported_source_crop(photo, get_settings())
+        assert not _supported_source_crop(photo, settings)
         photo.segmentation_mask[key] = outline
-        assert _supported_source_crop(photo, get_settings())
+        assert _supported_source_crop(photo, settings)
         full["reason_codes"].append("PRINT_POSSIBLY_OCCLUDED")
-        assert not _supported_source_crop(photo, get_settings())
+        assert not _supported_source_crop(photo, settings)
         full["reason_codes"].pop()
         del photo.segmentation_mask[key]
 
@@ -314,10 +315,10 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
         cv2.putText(paper, caption, (48, y), cv2.FONT_HERSHEY_SIMPLEX, .9, (45, 45, 45), 2, cv2.LINE_AA)
     assert cv2.imwrite(path, paper)
     photo.segmentation_mask["corroborated_print_polygon"] = outline
-    assert not _supported_source_crop(photo, get_settings())
+    assert not _supported_source_crop(photo, settings)
     assert cv2.imwrite(path, cv2.rotate(paper, cv2.ROTATE_90_COUNTERCLOCKWISE))
     full["shape"] = {"width": 270, "height": 400}
-    assert not _supported_source_crop(photo, get_settings())
+    assert not _supported_source_crop(photo, settings)
     full["shape"] = {"width": 400, "height": 270}
     assert cv2.imwrite(path, paper)
     del photo.segmentation_mask["corroborated_print_polygon"]
@@ -326,15 +327,56 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     photo.segmentation_mask.update(layout_consensus_polygon=outline, layout_consensus_models={
         "base_sha256": route["base_sha256"], "layout_sha256": route["model_sha256"],
     })
-    assert not _supported_source_crop(photo, get_settings(), route)
+    assert not _supported_source_crop(photo, settings, route)
     assert cv2.imwrite(path, cv2.resize(scene, (400, 270)))
-    assert _supported_source_crop(photo, get_settings(), route)
-    assert not _supported_source_crop(photo, get_settings(), route | {"model_sha256": "c" * 64})
+    assert _supported_source_crop(photo, settings, route)
+    assert not _supported_source_crop(photo, settings, route | {"model_sha256": "c" * 64})
     for side in sides.values():
         side["exterior_stock_band"] = True
-    assert not _supported_source_crop(photo, get_settings(), route)
+    assert not _supported_source_crop(photo, settings, route)
     for side in sides.values():
         side["observed_rim_lab"] = [217, 128, 128]
-    assert _supported_source_crop(photo, get_settings(), route)
+    assert _supported_source_crop(photo, settings, route)
     full["reason_codes"].append("POSSIBLE_CONTENT_CUTOFF")
-    assert not _supported_source_crop(photo, get_settings(), route)
+    assert not _supported_source_crop(photo, settings, route)
+
+
+def test_missing_opposite_paper_rims_with_uncertain_image_geometry(tmp_path):
+    import cv2
+    import numpy as np
+    from app.config import Settings
+    from app.models import ExtractedPhoto, PhotoStatus
+    from app.pipeline.perspective import _inner_crop_plan
+    from app.services.library import _supported_source_crop
+
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+    y, x = np.mgrid[:250, :400]
+    tones = 60 + .28 * y + (35 * np.sin(x / 12) + 14 * np.cos(x / 5 + y / 13)) * np.sin(np.pi * y / 249)
+    scene = cv2.cvtColor(np.clip(tones, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    paper = cv2.copyMakeBorder(scene, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(205, 215, 224))
+    quad = [{"x": x, "y": y} for x, y in [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]]
+    sides = {name: {"support": 1., "corner_support": 1.} for name in ("top", "right", "bottom", "left")}
+    for name, crop, eligible in [
+        ("whole", paper, True),
+        ("opposite", paper[12:-12], False),
+        ("rotated", cv2.rotate(paper[12:-12], cv2.ROTATE_90_CLOCKWISE), False),
+        ("adjacent", paper[12:, 12:], True),
+        ("single", paper[12:], True),
+    ]:
+        h, w = crop.shape[:2]
+        _, trim, reasons = _inner_crop_plan(crop, np.eye(3), None, trim_border=True, page_width=w, page_height=h,
+                                            page_regions=[], protect_regions=False, allow_wide_search=True)
+        path = str(tmp_path / f"{name}.jpg")
+        assert cv2.imwrite(path, crop)
+        full = {"warp_quad": quad, "shape": {"width": w, "height": h}, "reason_codes": ["PRINT_CORNERS_UNCERTAIN"]}
+        motif = {"status": "review_needed", "reason_codes": reasons}
+        correction = {"status": "completed", "untrimmed_path": path, "crop_modes": {"full_print": full, "image_only": motif},
+                      "boundary_refinement": sides, "protected_regions": {"passed": True}, "border_trim": trim}
+        photo = ExtractedPhoto(storage_path=path, geometry_valid=True, status=PhotoStatus.review_needed,
+                               segmentation_confidence=.99, enhancement_applied={"correction": correction},
+                               segmentation_mask={"polygon": quad, "source": "yolo_seg_mask", "corroborated_print_polygon": quad})
+        assert _supported_source_crop(photo, settings) is eligible, name
+        if not eligible:
+            assert reasons == ["IMAGE_BOUNDARY_UNCERTAIN"]
+            motif["geometry_status"] = "ready"
+            assert _supported_source_crop(photo, settings)
