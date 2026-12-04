@@ -114,10 +114,25 @@ A separate four-corner model trained on 22,644 perturbed crops from 784 public t
 
 The shipped caption check recognizes isolated dates and short handwriting on plain stock, including when the detectors agree on the card's shape. In a replay of 1,659 public outputs, it moved five non-photo outputs back into review and kept every correct crop's previous decision. All five were on public pocket pages. A fresh run marked two pocket pages ready and both were correct. Four incorrect individual outputs still lacked a warning on pages that did require review.
 
-A separate set of 42 catalog-card layouts shows the remaining semantic difficulty. All 61 separate prints were found at 90% overlap, but the app produced 96 extra crops. It counted only six pages correctly. Two of the three pages marked ready included an extra crop. These illustrations and labels can have credible photographic content inside a sharply bounded rectangle.
+## Blank forms and illustrated catalog cards
+
+The 42-page catalog-card challenge mixes 61 separate photographs with 107 cards. Some cards carry a photographic thumbnail. The second pass checks for evenly spaced blank fields and separate lettering on uniform stock. It omits a confirmed blank form and records its outline. If another candidate on the page shares the same printing, PhoSca keeps the JPEG and asks whether there is a separate photo on that card. The operator can confirm it or remove the outline. Matching uses local SIFT features and a geometric consistency check. [OpenCV feature matching documentation](https://docs.opencv.org/4.x/d5/d6f/tutorial_feature_flann_matcher.html)
+
+| Saved JPEG or review outcome | Before form recognition | With form recognition |
+| --- | ---: | ---: |
+| Reference prints matched at 90% paper overlap | 61 / 61 | 61 / 61 |
+| Reference prints matched at 95% paper overlap | 58 / 61 | 58 / 61 |
+| Extra JPEGs | 96 | 74 |
+| Pages with the correct count | 6 / 42 | 7 / 42 |
+| Incorrect crops carrying no individual warning | 33 | 10 |
+| Incorrect pages marked ready | 2 of 3 | 1 of 2 |
+
+The production pipeline removed 22 blank forms. It recognized the shared printing on another 44 illustrated cards. The remaining incorrect ready page had no recognized blank form to compare against. A broader classifier trained on 12,108 public examples also identified genuine street-sign and low-light photos as documents. The release uses the source measurements and requires an operator decision for illustrated items with matching printing. Reprocessing all 99 distinct supplied scans at the frozen release reproduced the earlier crop and review scores in the customer test above.
+
+We also tested 18 actual portfolio scans from the Heinrich Wölfflin collection at the University of Zurich. We selected six covers and twelve art reproductions at evenly spaced positions in the two published file lists. We recorded counts for all 18 and traced eight unambiguous paper boundaries before running PhoSca. The app found one item on each reproduction page and five of the six covers correctly yielded zero. It flagged the extra item on the sixth cover. All eight traced prints produced a saved JPEG with at least 95% physical-paper overlap and matching source pixels. Seven of those eight correct JPEGs still carried a warning. [FoNDUE collection, CC BY 4.0](https://github.com/FoNDUE-HTR/FoNDUE_Wolfflin_Fotosammlung/tree/40e10ceccfba805ba4244d76af1236cf8255bc06) · [Test inputs and reference outlines](../data/evaluation/uzh-portfolio-references.json)
 
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
 
-Cropping and review code at commit `8c6c573` passed all 425 backend tests and all 14 frontend tests in a clean checkout. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.
+Cropping and review code at commit `2331e84` passed all 427 backend tests and all 14 frontend tests in a clean checkout. The packaged Windows application opened its enterprise interface in WebView2 and closed cleanly. The desktop backend imported a public museum page from a watched folder and served four JPEGs with the same hashes as the evaluated outputs. Explicit approval persisted across reload, the order list dropped from one outstanding page to zero, and folder export wrote four files with matching hashes.

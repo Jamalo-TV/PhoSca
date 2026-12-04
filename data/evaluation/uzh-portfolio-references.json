@@ -1,0 +1,323 @@
+{
+  "role": "Independent evaluation only",
+  "target": "Visible outer photographic paper, including any printed caption on that paper, in normalized source coordinates.",
+  "source": "https://github.com/FoNDUE-HTR/FoNDUE_Wolfflin_Fotosammlung/tree/40e10ceccfba805ba4244d76af1236cf8255bc06",
+  "attribution": "P. Jacsont, S. Gabay and T. Weddigen, FoNDUE for the Heinrich Wölfflin Fotosammlung of the Kunsthistorisches Institut UZH, version 1.0 (2023). CC BY 4.0.",
+  "selection": "Six and twelve equally spaced sorted JPEG paths from the portfolio-cover and illustration directories, respectively. Each source was decoded, reduced to a 1600-pixel long side and saved as a 94-quality JPEG with 4:4:4 chroma sampling. Counts and native-paper outlines were recorded by visual inspection before running PhoSca. Four reproductions with an ambiguous mounting boundary or a scan cropped close to the paper edge have count-only references. The original GraphicZone annotations describe illustration content.",
+  "pages": [
+    {
+      "id": "uz-cover-0",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0006_III_000.jpg",
+      "source_git_blob": "105e6c66e76c639358c9a8bb378167f1a82e5c2b",
+      "input_sha256": "d57fede395539880947f3eedf32962d578da3cdcd1566e14c25d9a8fe464c3e4",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-cover-112",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0013_VI_000.jpg",
+      "source_git_blob": "9b742f00cb9b41858f5908d4e581c50eadaca9f9",
+      "input_sha256": "dce36dc9f027c854ce73ce6be86328a648c2ae3a4194f291c555305cec2e40dd",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-cover-223",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0043_IX_000.jpg",
+      "source_git_blob": "76c21c617a917d85256d4cde8d7ab5f36e4aaf1c",
+      "input_sha256": "0eca3448f597c76fa28ac55e286c2f2ea967171be0959f103efff12eab712e7d",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-cover-335",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0050_III_000.jpg",
+      "source_git_blob": "b5cf0c5f935d61ae4a07c7b426ac59054573dc3a",
+      "input_sha256": "0e012d58e8fa3baaa8cb23a3b19d2657ffe0bb78094b75be8d646734c8a8e647",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-cover-446",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0239_3_IV_000.jpg",
+      "source_git_blob": "c2ebda377c00d2db87bb39a79af3e4b2ef9f098a",
+      "input_sha256": "7a032218a86e11417767504ec64a2a4a66ae8639efaf8b22ff5ac0b311725350",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-cover-558",
+      "source_path": "1_Data/1_1_First_Folderpage/UZH_Khist_0304_I_000.jpg",
+      "source_git_blob": "2ebcdb3ef66bac961b881a6de6bfa399f99d7e34",
+      "input_sha256": "9852ff79b40a7c7cb2ecc68e4e6363d542e535d08aa289d5805ff956d4fb6874",
+      "count": 0,
+      "visible_paper": [],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-0",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0006_III_001_R.jpg",
+      "source_git_blob": "56159a77e41f9c1af21326be9fb759ab23447dc3",
+      "input_sha256": "7e123e624cf078b3bb29b4938b57119eeb5d05427d3e9677b9a05f9a9f405ad2",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.04575,
+            0.10458
+          ],
+          [
+            0.9695,
+            0.11547
+          ],
+          [
+            0.96078,
+            0.88453
+          ],
+          [
+            0.03704,
+            0.878
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-50",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0006_XI_002_R.jpg",
+      "source_git_blob": "f04fb1081b6675328c17ea07c3688af154287656",
+      "input_sha256": "602626612de745d0a002091a10e38977273b0f3e6db8bb9ca7afd7a59cf46598",
+      "count": 1,
+      "visible_paper": [],
+      "complete_geometry": false
+    },
+    {
+      "id": "uz-art-99",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0007_VIII_006_R.jpg",
+      "source_git_blob": "ca09ae15eb0f4add304eb93a0bfb9f2bbfdeed87",
+      "input_sha256": "b814d3a8af3471877155158bbf2895741c33cd1fdd700c0c113b0d17d210d88c",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.10458,
+            0.08061
+          ],
+          [
+            0.89542,
+            0.08279
+          ],
+          [
+            0.89542,
+            0.91068
+          ],
+          [
+            0.1024,
+            0.9085
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-149",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0007_XVI_002_R.jpg",
+      "source_git_blob": "45d9fda1501f65f967d1b4c3681210c0bfbf10d8",
+      "input_sha256": "682fa9e14b5c89a82b7b2f4e542e6fb1364b0183024597c021fc60194a4392b6",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.10675,
+            0.10458
+          ],
+          [
+            0.86275,
+            0.1024
+          ],
+          [
+            0.86928,
+            0.90196
+          ],
+          [
+            0.11329,
+            0.91068
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-199",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0009_VII_002_R.jpg",
+      "source_git_blob": "787092062a19bec9992d9fb1e1a925b819f484d5",
+      "input_sha256": "84786a3fa53799d24cdfa4e217a325a0e2090722c51d325c947dfca4bb4bbbcc",
+      "count": 1,
+      "visible_paper": [],
+      "complete_geometry": false
+    },
+    {
+      "id": "uz-art-249",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0010_VIII_003_R.jpg",
+      "source_git_blob": "45bc91f1d6ac48888570dfd1d9583f0efe871e91",
+      "input_sha256": "d2d4da449f4cff5006e038a958cd9417ec9200931c80f121bf1ca983c912d22b",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.09368,
+            0.0915
+          ],
+          [
+            0.89325,
+            0.08932
+          ],
+          [
+            0.8976,
+            0.8976
+          ],
+          [
+            0.09586,
+            0.89978
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-298",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0010_X_004_R.jpg",
+      "source_git_blob": "3d39329aea9f580cfcf8fb12a5180261bfa098cc",
+      "input_sha256": "0f95556b1fec28e720071c12d8a813b8cedfadb86b5d6baf254694621b8f7891",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.12636,
+            0.0719
+          ],
+          [
+            0.878,
+            0.07407
+          ],
+          [
+            0.86928,
+            0.93464
+          ],
+          [
+            0.11983,
+            0.93246
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-348",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0172_II_006_R.jpg",
+      "source_git_blob": "ff23114e16febb5472e43e1e61d1df2f8190354b",
+      "input_sha256": "7a1ba39b6032f06d058a731de478b97712fd42b015fc6cb9a5b60579b72cef3e",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.17647,
+            0.122
+          ],
+          [
+            0.81917,
+            0.122
+          ],
+          [
+            0.82353,
+            0.86057
+          ],
+          [
+            0.17647,
+            0.86275
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-398",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0172_VII_007_R.jpg",
+      "source_git_blob": "454946500772d09171123308cd1f8b3743cbe915",
+      "input_sha256": "6e9600ea7ec85b93ead6bee73d333354b1d52b0bc881bec7f51f8af1a3990fc7",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.18301,
+            0.13725
+          ],
+          [
+            0.81046,
+            0.13943
+          ],
+          [
+            0.8061,
+            0.81264
+          ],
+          [
+            0.18083,
+            0.80828
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-448",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0239_3_IV_003_R.jpg",
+      "source_git_blob": "0b4425f3703e909ceb520635a502c2ac0465e8cd",
+      "input_sha256": "93f05eb2578e63320b721e2e6a324bbbc442d1209e5d9a25b2e1671cd4099ae9",
+      "count": 1,
+      "visible_paper": [],
+      "complete_geometry": false
+    },
+    {
+      "id": "uz-art-497",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0239_4_VIII_001_R.jpg",
+      "source_git_blob": "d02e355dd15a8fa5c0d0c5c3a1751787f4b8fbba",
+      "input_sha256": "94e60b540356aacd705a6c8d61737f2b006185fa67dcf4bf1bcee10287b413de",
+      "count": 1,
+      "visible_paper": [
+        [
+          [
+            0.0719,
+            0.0915
+          ],
+          [
+            0.90196,
+            0.08932
+          ],
+          [
+            0.8976,
+            0.87146
+          ],
+          [
+            0.08061,
+            0.87146
+          ]
+        ]
+      ],
+      "complete_geometry": true
+    },
+    {
+      "id": "uz-art-547",
+      "source_path": "1_Data/1_2_Illustrations_Pages/UZH_Khist_0239_4_X_001_R.jpg",
+      "source_git_blob": "9a86ecc273262ed35a54f55c22f5b09907ba54f5",
+      "input_sha256": "7b14f69cc246f4236576e65c7305ea0a151d17670a681a9793db77abfe670ce1",
+      "count": 1,
+      "visible_paper": [],
+      "complete_geometry": false
+    }
+  ]
+}
