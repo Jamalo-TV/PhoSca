@@ -428,7 +428,7 @@ def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *,
             signatures = checked_photo_signatures(page, items)
             for photo, item in zip(photos, items, strict=True):
                 key = str(photo.id)
-                if key in prior and item["image"] and photo.geometry_valid and photo.status != PhotoStatus.failed:
+                if key in prior and item["image"] and photo.status != PhotoStatus.failed:
                     item["needs_check"] = signatures[key] != prior[key]
                     if not item["needs_check"]:
                         accepted_sources.add(photo.id)

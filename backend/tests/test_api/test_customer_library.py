@@ -7,9 +7,9 @@ import pytest
 from PIL import Image
 
 
-def jpg(color):
+def jpg(color, size=(70, 120)):
     image = BytesIO()
-    Image.new("RGB", (70, 120), color).save(image, format="JPEG")
+    Image.new("RGB", size, color).save(image, format="JPEG")
     return image.getvalue()
 
 
@@ -71,7 +71,7 @@ async def test_local_production_exports_only_confirmed_pages_with_stable_names(c
         now = datetime.now(timezone.utc)
         for number, color in enumerate(("orange", "yellow")):
             path = Path(page.storage_path).with_name(f"crop{number}.jpg")
-            path.write_bytes(jpg(color))
+            path.write_bytes(jpg(color, (240, 20)) if n == 1 else jpg(color))
             db.add(ExtractedPhoto(
                 page_id=page.id, album_id=page.album_id, created_at=now + timedelta(microseconds=number),
                 storage_path=str(path), bounding_box={"x1": .1, "y1": .1, "x2": .8, "y2": .8},
@@ -179,7 +179,8 @@ async def test_edit_only_reopens_changed_crops_on_an_approved_page(client, legac
             path = Path(page.storage_path).with_name(f"{color}.jpg")
             path.write_bytes(jpg(color))
             photo = ExtractedPhoto(page_id=page.id, album_id=page.album_id, storage_path=str(path),
-                                   bounding_box={"x1": .3*n, "y1": .2, "x2": .3*n+.24, "y2": .8}, geometry_valid=True,
+                                   bounding_box={"x1": .3*n, "y1": .2, "x2": .3*n+.24, "y2": .8 if n != 1 else .22},
+                                   geometry_valid=n != 1,
                                    status=PhotoStatus.review_needed, enhancement_applied={"review_reasons": ["PRINT_CORNERS_UNCERTAIN"]})
             db.add(photo)
             await db.flush()
@@ -196,7 +197,7 @@ async def test_edit_only_reopens_changed_crops_on_an_approved_page(client, legac
             page = await db.get(Page, UUID(page_id))
             page.processing_metadata = {k: v for k, v in page.processing_metadata.items() if k != "customer_checked_photos"}
             await db.commit()
-    removed, first, second = (p["id"] for p in before["photos"])
+    removed, first, second = paths
     assert (await client.delete(f"/api/v1/photos/{removed}?incorrect_outline=true")).status_code == 204
     changed = await view()
     assert changed["state"] == "check" and changed["edits_to_confirm"]
