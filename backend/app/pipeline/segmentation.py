@@ -3283,10 +3283,13 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
             try:
                 outlines, route["outline_inference"] = _registered_print_masks(image, settings, route["outline_detector"])
                 peers = [quad for _, _, quad in outlines]
-                if (len(outlines) == 1 and outlines[0][0] >= .85
-                        and (len(predictions) == 1 or (not predictions and len(result.detections) <= 1))):
+                if len(outlines) == 1 and outlines[0][0] >= .85 and len(predictions) <= 1:
                     primary = predictions[0][2] if predictions else None
-                    paper = reference_print_outline(image, peers[0], primary)
+                    competing = ()
+                    if primary is None and len(result.detections) > 1:
+                        competing = tuple(normalized_vertices_to_pixels(_detection_polygon(d), image.shape[1], image.shape[0])
+                                          for d in result.detections)
+                    paper = reference_print_outline(image, peers[0], primary, base_polygons=competing)
                     if paper is not None:
                         reference_detection = _make_detection(
                             box={}, points=paper, confidence=outlines[0][0], image_width=image.shape[1],
@@ -3302,18 +3305,18 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
         if (reference_detection is not None and reference_detection.geometry_valid
                 and not paper_and_edge_rejection_reasons(image, [reference_detection.mask["polygon"]], source_image=image)):
             reference_outline = reference_detection.mask["polygon"]
-        if reference_outline and not predictions:
-            detection = replace(reference_detection, review_reasons=[*reference_detection.review_reasons,
-                                                                      "PRINT_EDGE_CONFIRMATION_REQUIRED"])
-            route.update(proposals=len(predictions), selected=1, reference_target_print=True)
-            return SegmentationResult([detection], {**metadata, "model": "album_transformer_ensemble_onnx"})
         if not predictions:
             # The learned detector can miss small prints. A separately traced physical outline must confirm a fallback.
             physical = (_find_separated_contrast_prints(image, settings, closed_rims_only=True)
-                        if result.detections else [])
+                        if result.detections and (not reference_outline or len(result.detections) > 1) else [])
             fallback = [d for d in result.detections if d.geometry_valid and any(
                 _proposal_overlap(_detection_polygon(d), _detection_polygon(p)).iou >= .95 for p in physical
             )]
+            if reference_outline and not fallback:
+                detection = replace(reference_detection, review_reasons=[*reference_detection.review_reasons,
+                                                                          "PRINT_EDGE_CONFIRMATION_REQUIRED"])
+                route.update(proposals=0, selected=1, reference_target_print=True)
+                return SegmentationResult([detection], {**metadata, "model": "album_transformer_ensemble_onnx"})
             route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
             metadata["model"] = "album_transformer_ensemble_onnx"
             return SegmentationResult(fallback, metadata)

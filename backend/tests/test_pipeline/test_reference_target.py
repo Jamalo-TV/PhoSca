@@ -15,12 +15,13 @@ def test_reference_guide_corroborates_an_isolated_card_without_absorbing_its_mou
     y, x = np.indices((365, 291))
     scan[57:422, 72:363] = (80 + 28 * ((x // 9 + y // 13) % 3))[:, :, None]
 
-    def outline(primary):
+    def outline(primary, *base):
         if not rotate:
-            return reference_print_outline(scan, outer, primary)
+            return reference_print_outline(scan, outer, primary, base_polygons=base)
         def turn(q):
             return order_quad_cyclic(np.column_stack((q[:, 1], scan.shape[1] - 1 - q[:, 0])).astype(np.float32))
-        return reference_print_outline(np.rot90(scan), turn(outer), turn(primary) if primary is not None else None)
+        return reference_print_outline(np.rot90(scan), turn(outer), turn(primary) if primary is not None else None,
+                                       base_polygons=tuple(turn(q) for q in base))
 
     assert outline(inner) is None
     for i, hue in enumerate((158, 1, 26, 70, 99, 126)):
@@ -32,10 +33,20 @@ def test_reference_guide_corroborates_an_isolated_card_without_absorbing_its_mou
         assert abs(cv2.contourArea(fitted) / cv2.contourArea(outer) - 1) < .02
     assert outline(outer) is None
     assert reference_print_outline(scan, inner, None) is None
+    guide_fragment = np.float32([[552, 158], [621, 158], [621, 259], [552, 259]])
+    other_object = guide_fragment - [100, 0]
+    assert outline(None, outer, inner, guide_fragment) is not None
+    assert outline(None, inner, guide_fragment) is None
+    assert outline(None, outer, other_object) is None
+    assert outline(None, outer, guide_fragment + [0, 210]) is None
+    if not rotate:
+        broken_edge = np.insert(outer, 2, [215, 160], axis=0)
+        assert outline(None, broken_edge, guide_fragment) is None
 
     # Now the inset is itself a separate piece of pale paper on the bigger card.
     cv2.rectangle(scan, (65, 50), (370, 428), (196, 207, 215), 14)
     assert outline(inner) is None
+    assert outline(None, outer, inner, guide_fragment) is None
 
 
 def test_independent_outline_on_reference_target_scan_is_reviewed(monkeypatch):
@@ -50,7 +61,7 @@ def test_independent_outline_on_reference_target_scan_is_reviewed(monkeypatch):
     original = segmentation.SegmentationResult([], {"transformer_inference": route})
     monkeypatch.setattr(segmentation, "_registered_print_masks", lambda image, settings, name:
                         ([(.97, q, q)] if name == "archive" else [], {"model_sha256": "1" * 64}))
-    monkeypatch.setattr(segmentation, "reference_print_outline", lambda image, quad, primary: q)
+    monkeypatch.setattr(segmentation, "reference_print_outline", lambda image, quad, primary, **kwargs: q)
     monkeypatch.setattr(segmentation, "paper_and_edge_rejection_reasons", lambda *args, **kwargs: {})
     result = segmentation._route_transformer_prints(scan, original, settings)
     found, = result.detections
@@ -59,6 +70,16 @@ def test_independent_outline_on_reference_target_scan_is_reviewed(monkeypatch):
     assert result.metadata["transformer_inference"]["reference_target_print"]
     result.metadata["validation_profile"] = crop_validation_profile(settings)
     assert not segmentation_matches_crop_profile(settings, result.metadata)
+
+    # A reference card cannot replace an existing, independently traced fallback print.
+    base = segmentation.SegmentationResult([found, found], original.metadata)
+    monkeypatch.setattr(segmentation, "_find_separated_contrast_prints", lambda *args, **kwargs: [found])
+    preserved = segmentation._route_transformer_prints(scan, base, settings)
+    assert preserved.detections == base.detections
+    monkeypatch.setattr(segmentation, "_find_separated_contrast_prints", lambda *args, **kwargs: [])
+    recovered = segmentation._route_transformer_prints(scan, base, settings)
+    assert len(recovered.detections) == 1
+    assert "PRINT_EDGE_CONFIRMATION_REQUIRED" in recovered.detections[0].review_reasons
 
 
 def test_reference_outline_only_changes_the_rendered_crop_when_it_clips_paper():

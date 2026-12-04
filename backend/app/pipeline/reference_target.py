@@ -3,10 +3,10 @@ import cv2
 import numpy as np
 
 from app.pipeline.border_removal import motif_has_second_stock_band
-from app.pipeline.geometry import order_quad_cyclic
+from app.pipeline.geometry import order_quad_cyclic, quad_from_polygon
 
 
-def _guide_position(image: np.ndarray) -> tuple[int, float] | None:
+def _guide_patches(image: np.ndarray) -> tuple[int, np.ndarray] | None:
     sample = cv2.resize(image, (160, 160), interpolation=cv2.INTER_AREA)
     hue, saturation, _ = cv2.split(cv2.cvtColor(sample, cv2.COLOR_BGR2HSV))
     # The pigmented patches run magenta, red, yellow, green, cyan and blue at equal intervals.
@@ -24,7 +24,12 @@ def _guide_position(image: np.ndarray) -> tuple[int, float] | None:
                 aligned = np.logical_and.reduce([patch[i * pitch:i * pitch + length] for i, patch in enumerate(sequence)])
                 aligned[:, 32:128] = False
                 if aligned.any():
-                    return axis, float((np.median(np.nonzero(aligned)[1]) + .5) / 160)
+                    rows, columns = np.nonzero(aligned)
+                    # Select an observed run even when the matching pixels have a hole through their median.
+                    idx = np.argmin((rows - np.median(rows)) ** 2 + (columns - np.median(columns)) ** 2)
+                    centers = np.column_stack((np.full(6, columns[idx]), rows[idx] + pitch * np.arange(6)))
+                    centers = (centers + .5) / 160
+                    return axis, centers if axis == 0 else centers[:, ::-1]
     return None
 
 
@@ -33,16 +38,50 @@ def clips_reference_print(candidate: np.ndarray, paper: np.ndarray) -> bool:
     return bool(shared >= .97 * cv2.contourArea(candidate) and .50 <= shared / cv2.contourArea(paper) < .95)
 
 
-def reference_print_outline(image: np.ndarray, archival_quad: np.ndarray, primary: np.ndarray | None) -> np.ndarray | None:
+def _separate_stock(image: np.ndarray, paper: np.ndarray, inner: np.ndarray) -> bool:
+    # A coarse detector edge can sit just outside the paper it outlines.
+    inset = inner + .01 * (inner.mean(axis=0) - inner)
+    return any(motif_has_second_stock_band(image, paper, edge) for edge in (inner, inset))
+
+
+def _same_card_and_guide(image: np.ndarray, paper: np.ndarray, base_polygons: tuple[np.ndarray, ...],
+                         axis: int, patches: np.ndarray) -> bool:
+    """Account for competing detector proposals before recovering a missed studio card."""
+    paper_area = cv2.contourArea(paper)
+    extent = np.float32(image.shape[1::-1]) - 1
+    measured = False
+    for polygon in base_polygons:
+        polygon = np.asarray(polygon, dtype=np.float32)
+        try:
+            quad, _ = quad_from_polygon(polygon)
+        except ValueError:
+            return False
+        shared = cv2.intersectConvexConvex(quad, paper)[0]
+        if shared >= .95 * (paper_area + cv2.contourArea(quad) - shared):
+            if cv2.contourArea(polygon) < .95 * paper_area:
+                return False
+            measured = True
+        elif clips_reference_print(quad, paper):
+            if _separate_stock(image, paper, quad):
+                return False
+        elif (shared > 0 or np.max(abs(quad[:, axis] / extent[axis] - patches[0, axis])) > .15
+              or not any(cv2.pointPolygonTest(polygon, tuple(center), False) >= 0 for center in patches * extent)):
+            return False
+    return measured
+
+
+def reference_print_outline(image: np.ndarray, archival_quad: np.ndarray, primary: np.ndarray | None,
+                            *, base_polygons: tuple[np.ndarray, ...] = ()) -> np.ndarray | None:
     """Corroborate an archival detector outline with a closed paper edge separate from the guide."""
     if primary is not None:
         overlap = cv2.intersectConvexConvex(primary, archival_quad)[0] / max(1., cv2.contourArea(archival_quad))
         if not .45 <= overlap < .97:
             return None
-    guide = _guide_position(image)
+    guide = _guide_patches(image)
     if guide is None:
         return None
-    axis, position = guide
+    axis, patches = guide
+    position = patches[0, axis]
     height, width = image.shape[:2]
     scale = min(1., 600 / max(height, width))
     if min(height, width) * scale < 40:
@@ -78,11 +117,11 @@ def reference_print_outline(image: np.ndarray, archival_quad: np.ndarray, primar
     union = cv2.contourArea(quad) + cv2.contourArea(archival_quad) - intersection
     if intersection < .95 * union:
         return None
+    if base_polygons and not _same_card_and_guide(image, quad, base_polygons, axis, patches):
+        return None
     if primary is not None:
         if not clips_reference_print(primary, quad):
             return None
-        # Separate paper just inside the coarse detector edge belongs to a print on a larger mount.
-        inset = primary + .01 * (primary.mean(axis=0) - primary)
-        if any(motif_has_second_stock_band(image, quad, edge) for edge in (primary, inset)):
+        if _separate_stock(image, quad, primary):
             return None
     return quad
