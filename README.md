@@ -114,10 +114,11 @@ map in the stored file.
 
 ## ML Models
 
-The default crop pipeline ships with two local ONNX detectors. PhoSca checks a second set of outlines on uncertain album pages and verifies their edges against the scan. The measured accuracy on real album pages still calls for human review. [Crop accuracy and evaluation](docs/CROP_V32_EVALUATION.md)
+PhoSca combines a local RF-DETR print segmenter with its existing album detectors. It measures paper edges on the original scan and checks the saved JPEG before clearing a crop for use. In a held-out customer evaluation, 69 of 97 prints had a saved crop with at least 90% overlap. Difficult pages still require review. [Crop accuracy and evaluation](docs/CROP_V33_EVALUATION.md)
 
 - `models/bundled/yolov8-seg-album.onnx` (default detector, also supported at the existing `models/yolov8-seg-album.onnx` installation path)
 - `models/album-layout-v32.onnx` (album layout detector)
+- `models/album-prints-v33.onnx` and `models/album-prints-v33.weights` (RF-DETR print segmenter and its external weights, kept together)
 - `models/photo-orientation.onnx` (optional 0/90/180/270 classifier)
 - `models/paddleocr/`
 
