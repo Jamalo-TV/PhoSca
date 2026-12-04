@@ -1,0 +1,243 @@
+{
+  "role": "independent public test",
+  "dataset": "DVIDS source-only photographed album inspection",
+  "target": "outer physical print including visible paper margin",
+  "pages": [
+    {
+      "id": "794469",
+      "catalog": "https://www.dvidshub.net/image/794469/lt-col-david-butler-2",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/1212/794469/1000w_q95.jpg",
+      "image_sha256": "b1f021b8d57959d9ae1e4400f0a5d464c0359c95f2d9351167b2032851db1457",
+      "size": [
+        1000,
+        1458
+      ],
+      "count": 2,
+      "complete": true,
+      "quads": [
+        [
+          [
+            0.0291971,
+            0.5757196
+          ],
+          [
+            0.3686131,
+            0.5281602
+          ],
+          [
+            0.4562044,
+            0.6808511
+          ],
+          [
+            0.0930657,
+            0.738423
+          ]
+        ],
+        [
+          [
+            0.0930657,
+            0.738423
+          ],
+          [
+            0.4562044,
+            0.6808511
+          ],
+          [
+            0.5437956,
+            0.8485607
+          ],
+          [
+            0.1624088,
+            0.931164
+          ]
+        ]
+      ],
+      "note": "Two mounted prints. The dark line between the sheets is visible. The marked calendar and the papers on the table are outside both prints."
+    },
+    {
+      "id": "3137061",
+      "catalog": "https://www.dvidshub.net/image/3137061/second-chance-fly",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/1702/3137061/1000w_q95.jpg",
+      "image_sha256": "1a00a879f7d278ffe6d0b15a2931fcaeff17257bc8f55d299c5d5326d139fb6b",
+      "size": [
+        1000,
+        766
+      ],
+      "count": null,
+      "complete": false,
+      "quads": [
+        [
+          [
+            0.6095119,
+            0.8660131
+          ],
+          [
+            0.8510638,
+            0.8300654
+          ],
+          [
+            0.942428,
+            0.9248366
+          ],
+          [
+            0.669587,
+            0.9836601
+          ]
+        ]
+      ],
+      "note": "Trace the legible print in the near leaf. The hand obscures the insert on the far leaf."
+    },
+    {
+      "id": "7167363",
+      "catalog": "https://www.dvidshub.net/image/7167363/us-marine-corps-veterans-celebrate-40-year-anniversary",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/2204/7167363/1000w_q95.jpg",
+      "image_sha256": "1580275050ccaf30a572db93cd31a096b943b1e2fc27ec1403fd8987ecbe7b1b",
+      "size": [
+        1000,
+        667
+      ],
+      "count": 0,
+      "complete": true,
+      "quads": [],
+      "note": "Closed graduation album with printed cover decoration."
+    },
+    {
+      "id": "7167359",
+      "catalog": "https://www.dvidshub.net/image/7167359/us-marine-corps-veterans-celebrate-40-year-anniversary",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/2204/7167359/1000w_q95.jpg",
+      "image_sha256": "8a41c44d78b859a2dac130fc17560124b33304aab68b6fcba7c52436348c1596",
+      "size": [
+        1000,
+        667
+      ],
+      "count": 0,
+      "complete": true,
+      "quads": [],
+      "note": "Closed decorated graduation album in a group portrait. Same event as 7167363."
+    },
+    {
+      "id": "6384009",
+      "catalog": "https://www.dvidshub.net/image/6384009/leo-cinquemani-celebrates-50-years-aviano",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/2010/6384009/1000w_q95.jpg",
+      "image_sha256": "e2bf65df9d0fd336cc1983b3ce870cf307978a95418790b0e538b8e71abe5550",
+      "size": [
+        1000,
+        667
+      ],
+      "count": null,
+      "complete": false,
+      "quads": [
+        [
+          [
+            0.4030038,
+            0.2401501
+          ],
+          [
+            0.8560701,
+            0.30394
+          ],
+          [
+            0.8848561,
+            0.7748593
+          ],
+          [
+            0.4055069,
+            0.750469
+          ]
+        ]
+      ],
+      "note": "Trace the intact clinic print. Other physical prints are cropped by the capture and layered behind the leaf."
+    },
+    {
+      "id": "385119",
+      "catalog": "https://www.dvidshub.net/image/385119/japan-road-repair",
+      "image": "https://d1ldvf68ux039x.cloudfront.net/thumbs/photos/1104/385119/1000w_q95.jpg",
+      "image_sha256": "7e1f7cd4f3beb89557afe032d386735a1fb17d464ff1853f5a608ec82432232a",
+      "size": [
+        1000,
+        667
+      ],
+      "count": 4,
+      "complete": true,
+      "quads": [
+        [
+          [
+            0.3153942,
+            0.5459662
+          ],
+          [
+            0.4755945,
+            0.4315197
+          ],
+          [
+            0.5481852,
+            0.5440901
+          ],
+          [
+            0.3892365,
+            0.6697936
+          ]
+        ],
+        [
+          [
+            0.4968711,
+            0.3902439
+          ],
+          [
+            0.6020025,
+            0.3189493
+          ],
+          [
+            0.7083855,
+            0.4727955
+          ],
+          [
+            0.5907384,
+            0.5497186
+          ]
+        ],
+        [
+          [
+            0.4242804,
+            0.7223265
+          ],
+          [
+            0.5807259,
+            0.6041276
+          ],
+          [
+            0.6683354,
+            0.7242026
+          ],
+          [
+            0.5043805,
+            0.8630394
+          ]
+        ],
+        [
+          [
+            0.6020025,
+            0.5553471
+          ],
+          [
+            0.7146433,
+            0.4840525
+          ],
+          [
+            0.824781,
+            0.6435272
+          ],
+          [
+            0.7008761,
+            0.7298311
+          ]
+        ]
+      ],
+      "note": "Four prints in a floating album page, including observed white rims. Small debris covers parts of their edges."
+    }
+  ],
+  "excluded": {
+    "7737974": "Frame-filling copy of a portrait without visible physical stock or backing.",
+    "8682158": "Edge-on, partly occluded album with no measurable individual print."
+  }
+}

@@ -55,6 +55,14 @@ A second experiment used native image strips to locate the edge before the app r
 
 For a purpose-built external baseline, we ran the published OpenCV album splitter at its default settings on the same public source images. Its full-resolution background and contour method recovered zero of 14 National Archives prints and one of 37 Holladay prints at 90% overlap. These numbers apply to the pinned implementation, input scans and outer-paper target used here. [Evaluated splitter revision](https://github.com/schaltauge/extract-photos/tree/e88d3aff9f300053078cf14d9ac52b67677d7f85)
 
+## Pocket albums and candid photographs
+
+An additional 42 generated scenes contain 141 physical prints in plastic pockets. The test uses held-out source photographers and backing materials. It includes empty pockets, captions, reflections and facing pages. The released desktop pipeline counted 26 pages correctly and saved 132 matching crops at 90% overlap and 106 at 95%. Fine-tuning a separate detector on pocket albums raised the exact count to 34 and the 95% result to 113, but reduced the 90% result to 130. On the earlier 197-print camera test it reduced the 90% result from 165 to 156. [National Archives guidance on album materials](https://www.archives.gov/preservation/family-archives/storing)
+
+Six public DVIDS photographs show albums held by people, a flooded page and closed decorated covers. The outer paper was traced on the source images before running the detectors. Four scenes had unambiguous total counts. In this set the released pipeline counted none of those four correctly, recovered one of eight traceable prints at 90% overlap and cropped the cover in both negative scenes. Two other scenes have partial labels, so extra crops on those pages cannot be scored reliably. The reference file records the original dimensions, file hashes and per-image source URLs. [DVIDS annotations](../data/evaluation/dvids-camera-print-references.json) · [Displayed spiral album](https://www.dvidshub.net/image/794469/lt-col-david-butler-2) · [Flood-damaged album](https://www.dvidshub.net/image/385119/japan-road-repair)
+
+We also evaluated the published DocQuadNet archival document detector as an independent verifier. At a 96% overlap threshold between its paper outline and PhoSca’s crop, 4 of 32 additionally accepted camera crops and 3 of 9 pocket crops missed 95% overlap with the reference paper. This agreement alone would release incorrect crops. [DocQuadNet model card](https://huggingface.co/agusnieto77/docquadnet-256-entropia)
+
 ## Desktop verification
 
 The camera graph and its external weights add 124,085,553 bytes. The desktop CPU export and the training checkpoint produced the same 206 detections on 47 independent images at a 0.50 confidence threshold. The lowest matched mask overlap was 99.93%. This comparison measures export fidelity.
