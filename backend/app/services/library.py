@@ -212,6 +212,8 @@ def _supported_source_crop(
     reasons = (set(metadata.get("review_reasons") or []) | set(metadata.get("segmentation_review_reasons") or [])
                | set(full.get("reason_codes") or []))
     footprint = correction.get("source_footprint") or {}
+    # Older scans can already bind the same JPEG and transform through their measured paper footprint.
+    receipt = correction.get("transformer_crop_receipt") or footprint
     chromatic = mask.get("source") == "chromatic_mount_boundary"
     variation = (correction.get("quad_validation") or {}).get("local_scale_variation")
     ratio_bound = aspect.get("projected_ratio_error_bound")
@@ -238,7 +240,7 @@ def _supported_source_crop(
             and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
                     and (edge.get("corner_support") or 0) >= .50 for edge in sides)
             and sum((edge.get("corner_support") or 0) >= .70 for edge in sides) >= 3
-            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+            and matches_source_footprint(receipt, full, page_hash,
                                          correction["untrimmed_path"], neighbor_quads, max_neighbor_overlap=.03)
             and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"
         )
@@ -253,7 +255,7 @@ def _supported_source_crop(
             and proposal_iou >= .97 and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .95
             and all(edge.get("ambiguous") is False and (edge.get("support") or 0) >= .80
                     and (edge.get("corner_support") or 0) >= .65 for edge in sides)
-            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+            and matches_source_footprint(receipt, full, page_hash,
                                          correction["untrimmed_path"], neighbor_quads)
             and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
         return True
@@ -283,7 +285,7 @@ def _supported_source_crop(
             and _outline_iou(mask.get("transformer_proposal_polygon"), fitted) >= .97
             and _outline_iou(mask.get("transformer_peer_polygon"), fitted) >= .97
             and all((edge.get("support") or 0) >= .60 for edge in sides)
-            and matches_source_footprint(correction.get("transformer_crop_receipt"), full, page_hash,
+            and matches_source_footprint(receipt, full, page_hash,
                                          correction["untrimmed_path"], neighbor_quads)
             and _source_content(correction["untrimmed_path"], full.get("shape") or {}) == "photographic"):
         consensus = True

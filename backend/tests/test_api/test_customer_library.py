@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
 
+import pytest
 from PIL import Image
 
 
@@ -211,7 +212,8 @@ def test_verified_inner_photo_can_be_used_when_only_the_paper_edges_are_uncertai
     assert customer_files(photo).primary == path
 
 
-async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precise_variant_gates(client, monkeypatch):
+@pytest.mark.parametrize("transformer_proposal", [False, True])
+async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precise_variant_gates(client, monkeypatch, transformer_proposal):
     import numpy as np
     from app.config import get_settings
     from app.database import get_session_factory
@@ -229,9 +231,12 @@ async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precis
     original = BytesIO()
     Image.fromarray(page).save(original, "PNG")
     quad = [{"x": x / 599, "y": y / 399} for x, y in [(190, 120), (410, 120), (410, 280), (190, 280)]]
+    mask = {"source": "yolo_seg_mask", "detector_source": "yolo_onnx", "polygon": quad}
+    if transformer_proposal:
+        mask["transformer_proposal_polygon"] = quad
     detection = SegmentationDetection(
         bounding_box={"x1": 190 / 600, "y1": 120 / 400, "x2": 411 / 600, "y2": 281 / 400},
-        mask={"source": "yolo_seg_mask", "detector_source": "yolo_onnx", "polygon": quad},
+        mask=mask,
         confidence=.98, aspect_ratio=220 / 160, geometry_valid=True, review_reasons=[],
     )
     monkeypatch.setattr("app.services.pipeline.segment_album_page", lambda *a, **kw: SegmentationResult(
@@ -271,6 +276,12 @@ async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precis
         assert metadata["correction"]["source_blur_score"] >= get_settings().blur_threshold
         receipt = metadata["correction"]["source_footprint"]
         assert receipt["revision"] == 1 and len(receipt["jpeg_sha256"]) == 64
+        transformer_receipt = metadata["correction"].get("transformer_crop_receipt")
+        if transformer_proposal:
+            assert transformer_receipt["binding"] == receipt["binding"]
+            assert transformer_receipt["jpeg_sha256"] == receipt["jpeg_sha256"]
+        else:
+            assert transformer_receipt is None
         stored_page = await session.get(Page, page_id)
         steps = stored_page.processing_metadata["steps"]
         original_metadata = stored_page.processing_metadata
@@ -367,7 +378,8 @@ def test_secondary_outline_must_match_the_served_warp_and_respect_occlusion(tmp_
     assert not _supported_source_crop(photo, settings, route)
 
 
-def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path):
+@pytest.mark.parametrize("receipt_field", ["transformer_crop_receipt", "source_footprint"])
+def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path, receipt_field):
     import cv2
     from app.config import Settings
     from app.models import ExtractedPhoto, PhotoStatus
@@ -388,7 +400,7 @@ def test_source_aspect_warning_clears_only_for_the_measured_uncut_jpeg(tmp_path)
                   "orientation": {"decision": "advisory_preserve"}, "protected_regions": {"passed": True},
                   "boundary_refinement": sides, "refined_visibility_source": "physical_print_boundary",
                   "quad_validation": {"local_scale_variation": 1.07},
-                  "transformer_crop_receipt": crop_asset_receipt(full, page_hash, sha256(path))}
+                  receipt_field: crop_asset_receipt(full, page_hash, sha256(path))}
     photo = ExtractedPhoto(storage_path=str(path), geometry_valid=True, status=PhotoStatus.review_needed,
                            segmentation_confidence=.95, enhancement_applied={"correction": correction},
                            segmentation_mask={"source": "rf_detr_mask", "polygon": quad, "transformer_proposal_polygon": quad})
