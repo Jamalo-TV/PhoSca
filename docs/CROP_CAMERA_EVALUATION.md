@@ -22,6 +22,8 @@ PhoSca uses the archival detector for monochrome or uniformly tinted captures. O
 
 An ordinary full-print JPEG can clear an aspect-ratio warning when the registered transformer agrees with the saved outline, the source shows all four paper edges and corners, and the protected-content, nearby-print and JPEG checks pass. A customer who explicitly approves a page can keep that approval when a review rule changes. The stored approval binds the source page, the included photos, their outlines, the selected variants and the JPEG bytes. Edits and rescans invalidate it.
 
+The desktop order list now counts the pages that actually need a decision. Its former count added page and photo flags recorded during scanning, which could leave an approved, exportable order marked “Prüfung erforderlich”. The order list now follows the same decision as the page editor and export.
+
 ## Independent checks
 
 The National Archives worktable test used 17 embedded source photographs from a public conservation presentation. Sixteen had unambiguous counts. Fourteen physical prints were traceable across five photographs. Eight scenes were empty or showed non-photographic material. The source labels were pinned before model inference. Several photographs show the same album.

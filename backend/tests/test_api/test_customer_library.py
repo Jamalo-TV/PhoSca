@@ -74,6 +74,7 @@ async def test_local_production_exports_only_confirmed_pages_with_stable_names(c
     ready = (await client.get(base)).json()["pages"][0]
     assert ready["state"] == "check"
     assert [photo["number"] for photo in ready["photos"]] == [2]
+    assert (await client.get(albums + "?production=true")).json()[0]["review_needed_count"] == 1
     assert (await client.get(export)).status_code == 409
     assert (await client.post(f"{base}/pages/{first}/check", json={"revision": ready["revision"]})).status_code == 200
     archive = await client.get(export)
@@ -87,8 +88,11 @@ async def test_local_production_exports_only_confirmed_pages_with_stable_names(c
         page.processing_metadata = {**page.processing_metadata, "customer_checked": "an older review-policy revision"}
         await db.commit()
     assert (await client.get(base)).json()["pages"][0]["state"] == "ready"
+    assert (await client.get(albums + "?production=true")).json()[0]["review_needed_count"] == 0
+    assert (await client.get(f"{albums}/{order['id']}")).json()["review_needed_count"] == 0
     path.write_bytes(jpg("purple"))
     assert (await client.get(base)).json()["pages"][0]["state"] == "check"
+    assert (await client.get(albums + "?production=true")).json()[0]["review_needed_count"] == 1
     assert (await client.get(export)).status_code == 409
 
 
@@ -246,6 +250,7 @@ async def test_corroborated_source_crop_skips_outline_prompt_and_respects_precis
     result = (await client.get(base)).json()["pages"][0]
     item, = result["photos"]
     assert result["state"] == "ready" and not item["needs_check"]
+    assert (await client.get("/api/v1/albums?production=true")).json()[0]["review_needed_count"] == 0
     assert (await client.get(base + "/export")).status_code == 200
     assert (await client.get(f"/api/v1/photos/{item['id']}/image?variant=full_print")).status_code == 404
     assert (await client.get(f"/api/v1/photos/{item['id']}/image?variant=image_only")).status_code == 404

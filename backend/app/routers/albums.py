@@ -1,3 +1,4 @@
+from asyncio import to_thread
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -11,6 +12,7 @@ from app.database import get_async_session
 from app.models import Album, AuditLog, ExtractedPhoto, OCRResult, OCRTextType, Page, PageStatus, PhotoStatus
 from app.schemas import AlbumCreate, AlbumRead, AlbumStats, AnalyzeRequest, JobQueued, PageRead, PhotoRead
 from app.services.deletion import delete_album_with_assets
+from app.services.library import album_contents, describe_production_page
 from app.services.pipeline import process_pages_serialized
 from app.tasks.pipeline import process_pages_task
 
@@ -61,6 +63,7 @@ async def list_albums(
     production: bool = False,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
 ) -> list[AlbumStats]:
     query = select(Album)
     if principal is not None:
@@ -68,33 +71,7 @@ async def list_albums(
     if production:
         query = query.where(Album.order_number.is_not(None)).order_by(Album.updated_at.desc())
     albums = (await session.scalars(query.order_by(Album.created_at.desc()))).all()
-    results: list[AlbumStats] = []
-    for album in albums:
-        photo_count = select(func.count(ExtractedPhoto.id)).where(
-            ExtractedPhoto.album_id == album.id, ExtractedPhoto.active_detection(),
-        )
-        photos_extracted = await session.scalar(photo_count)
-        review_pages = await session.scalar(
-            select(func.count(Page.id)).where(Page.album_id == album.id, Page.status == PageStatus.review_needed)
-        )
-        review_photos = await session.scalar(
-            photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed)
-        )
-        results.append(
-            AlbumStats(
-                id=album.id,
-                name=album.name,
-                order_number=album.order_number,
-                description=album.description,
-                directory_path=album.directory_path,
-                status=album.status.value,
-                total_pages=album.total_pages,
-                processed_pages=album.processed_pages,
-                photos_extracted=photos_extracted or 0,
-                review_needed_count=(review_pages or 0) + (review_photos or 0),
-            )
-        )
-    return results
+    return [await _album_stats(session, album, settings) for album in albums]
 
 
 @router.post("/{album_id}/analyze", response_model=JobQueued)
@@ -158,16 +135,32 @@ async def get_album(
     album_id: UUID,
     session: AsyncSession = Depends(get_async_session),
     principal: Principal | None = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
 ) -> AlbumStats:
     album = await album_for_principal(session, album_id, principal)
-    photo_count = select(func.count(ExtractedPhoto.id)).where(
-        ExtractedPhoto.album_id == album.id, ExtractedPhoto.active_detection(),
-    )
-    photos_extracted = await session.scalar(photo_count)
-    review_pages = await session.scalar(select(func.count(Page.id)).where(Page.album_id == album.id, Page.status == PageStatus.review_needed))
-    review_photos = await session.scalar(
-        photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed)
-    )
+    return await _album_stats(session, album, settings)
+
+
+async def _album_stats(session: AsyncSession, album: Album, settings: Settings) -> AlbumStats:
+    if album.order_number is not None:
+        pages, photos = await album_contents(session, album.id)
+        photos_extracted = sum(len(items) for items in photos.values())
+
+        def pages_to_check() -> int:
+            return sum(describe_production_page(page, photos[page.id], settings)[0]["state"] == "check"
+                       for page in pages if page.status in {PageStatus.completed, PageStatus.review_needed})
+
+        review_needed = await to_thread(pages_to_check)
+    else:
+        photo_count = select(func.count(ExtractedPhoto.id)).where(
+            ExtractedPhoto.album_id == album.id, ExtractedPhoto.active_detection(),
+        )
+        photos_extracted = await session.scalar(photo_count)
+        review_pages = await session.scalar(select(func.count(Page.id)).where(
+            Page.album_id == album.id, Page.status == PageStatus.review_needed,
+        ))
+        review_photos = await session.scalar(photo_count.where(ExtractedPhoto.status == PhotoStatus.review_needed))
+        review_needed = (review_pages or 0) + (review_photos or 0)
     return AlbumStats(
         order_number=album.order_number,
         id=album.id,
@@ -178,7 +171,7 @@ async def get_album(
         total_pages=album.total_pages,
         processed_pages=album.processed_pages,
         photos_extracted=photos_extracted or 0,
-        review_needed_count=(review_pages or 0) + (review_photos or 0),
+        review_needed_count=review_needed,
     )
 
 
