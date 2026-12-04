@@ -18,7 +18,10 @@ from app.database import get_async_session
 from app.models import Album, AlbumStatus, ExtractedPhoto, Page, PageStatus
 from app.services.deletion import delete_page_with_assets
 from app.services.downloads import stream_zip
-from app.services.library import album_contents, customer_files, describe_page, describe_production_page, page_review, production_files
+from app.services.library import (
+    album_contents, checked_photo_signatures, customer_files, describe_page, describe_production_page, page_review,
+    production_files,
+)
 from app.services.pipeline import process_pages_serialized
 from app.services.uploads import save_page_uploads
 from app.tasks.pipeline import process_pages_task
@@ -146,7 +149,8 @@ async def keep_page(
         raise HTTPException(409, "Korrigiere oder entferne den leeren Rahmen, bevor du die Seite freigibst."
                             if album.order_number else "Adjust or remove the empty outline before keeping this page.")
     page.processing_metadata = {**(page.processing_metadata or {}), "customer_checked": result["revision"],
-                                "customer_checked_crops": approved_crops}
+                                "customer_checked_crops": approved_crops,
+                                "customer_checked_photos": checked_photo_signatures(page, result["photos"])}
     await session.commit()
     return {"state": "ready"}
 

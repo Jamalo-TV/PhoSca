@@ -182,9 +182,9 @@ export function PageCheck({ collectionId, page, firstPhoto, onClose, refresh, on
         {page.quality_note && !draft && <p>{page.quality_note}</p>}
         {!inline && <h3>{draft ? (draft.isNew ? "Mark a photo" : "Adjust the edges") : page.state === "check" ? "Check this page" : canEdit ? "Photos on this page" : "Original page"}</h3>}
         {(!inline || draft || page.state === "check") && <p>{draft ? copy("Move the four corners to the edges of the photo. You can drag them or use the arrow keys.", "Ziehe die vier Ecken oder verschiebe sie mit den Pfeiltasten.") :
-          inline ? page.edits_to_confirm ? "Prüfe alle Zuschnitte dieser Seite und gib sie anschließend frei." :
+          inline ? page.edits_to_confirm ? "Prüfe die Änderungen und die Anzahl der Fotos. Gib die Seite anschließend frei." :
             page.reason || "Prüfe, ob alle Fotos erfasst sind und die Rahmen an den Fotokanten liegen." :
-          page.edits_to_confirm && canKeep ? "Check that every photo has an outline and each outline follows its edges. Then confirm the page below." :
+          page.edits_to_confirm && canKeep ? "Check the changes and the photo count, then confirm the page." :
           page.reason || (canEdit ? "You can adjust an outline or mark a photo we missed." : "This is the image you uploaded.")}</p>}
         {canEdit && !draft && <>
           {selected && <>{!inline && <label className="ps-field">Selected photo<select value={selected.id} onChange={e => { setSelectedId(e.target.value); setMessage(""); }}>

@@ -29,6 +29,7 @@ from app.pipeline.variants import (
 )
 from app.schemas import BoundingBoxUpdate, OCRRead, OCRUpdate, PhotoDetail, PhotoRead
 from app.schemas.common import PrintSizeMM
+from app.services.library import preserve_previous_crop_checks
 from app.services.pipeline import (
     refresh_page_review_status,
     deduplication_task_logic,
@@ -342,6 +343,8 @@ async def remove_photo_detection(
     photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
     metadata = dict(photo.enhancement_applied or {})
     if not is_reviewed_non_print(metadata.get("review_rejected_detection"), photo.bounding_box, photo.segmentation_mask):
+        page = await session.get(Page, photo.page_id, with_for_update=True)
+        await preserve_previous_crop_checks(session, page)
         metadata["review_rejected_detection"] = {
             "bounding_box": deepcopy(photo.bounding_box), "segmentation_mask": deepcopy(photo.segmentation_mask),
         }
@@ -374,9 +377,10 @@ async def _save_photo_geometry(
     box = payload.bounding_box.as_dict()
     if box["x2"] <= box["x1"] or box["y2"] <= box["y1"]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bounding box must have positive area.")
-    page = await session.get(Page, photo.page_id)
+    page = await session.get(Page, photo.page_id, with_for_update=True)
     if page is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo source page not found.")
+    await preserve_previous_crop_checks(session, page)
     try:
         with open_scan_image(Path(page.storage_path)) as source:
             width, height = source.size

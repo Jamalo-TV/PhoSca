@@ -160,6 +160,88 @@ async def test_profiles_own_their_history_originals_and_deletions(client):
     assert [a["name"] for a in (await client.get(library)).json()] == ["Old album"]
 
 
+@pytest.mark.parametrize("legacy_receipt", [False, True])
+async def test_edit_only_reopens_changed_crops_on_an_approved_page(client, legacy_receipt):
+    from app.database import get_session_factory
+    from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+
+    album = (await client.post("/api/v1/albums", json={"name": "Approved crops", "order_number": "3256"})).json()["id"]
+    result = await client.post(f"/api/v1/albums/{album}/pages/upload?analyze=false",
+                               files={"files": ("source.jpg", jpg("white"), "image/jpeg")})
+    page_id = result.json()["pages"][0]["page_id"]
+    base = f"/api/v1/library/{album}"
+    confirm = f"{base}/pages/{page_id}/check"
+    paths = {}
+    async with get_session_factory()() as db:
+        page = await db.get(Page, UUID(page_id))
+        page.status = PageStatus.review_needed
+        for n, color in enumerate(("blue", "red", "green")):
+            path = Path(page.storage_path).with_name(f"{color}.jpg")
+            path.write_bytes(jpg(color))
+            photo = ExtractedPhoto(page_id=page.id, album_id=page.album_id, storage_path=str(path),
+                                   bounding_box={"x1": .3*n, "y1": .2, "x2": .3*n+.24, "y2": .8}, geometry_valid=True,
+                                   status=PhotoStatus.review_needed, enhancement_applied={"review_reasons": ["PRINT_CORNERS_UNCERTAIN"]})
+            db.add(photo)
+            await db.flush()
+            paths[str(photo.id)] = path
+        await db.commit()
+    async def view():
+        return (await client.get(base)).json()["pages"][0]
+
+    before = await view()
+    assert all(p["needs_check"] for p in before["photos"])
+    assert (await client.post(confirm, json={"revision": before["revision"]})).status_code == 200
+    if legacy_receipt:
+        async with get_session_factory()() as db:
+            page = await db.get(Page, UUID(page_id))
+            page.processing_metadata = {k: v for k, v in page.processing_metadata.items() if k != "customer_checked_photos"}
+            await db.commit()
+    removed, first, second = (p["id"] for p in before["photos"])
+    assert (await client.delete(f"/api/v1/photos/{removed}?incorrect_outline=true")).status_code == 204
+    changed = await view()
+    assert changed["state"] == "check" and changed["edits_to_confirm"]
+    assert {p["id"]: p["needs_check"] for p in changed["photos"]} == {first: False, second: False}
+    assert (await client.post(confirm, json={"revision": before["revision"]})).status_code == 409
+    assert (await client.get(base + "/export")).status_code == 409
+
+    paths[first].write_bytes(jpg("purple"))
+    changed = await view()
+    assert {p["id"]: p["needs_check"] for p in changed["photos"]} == {first: True, second: False}
+    async with get_session_factory()() as db:
+        photo = await db.get(ExtractedPhoto, UUID(second))
+        photo.bounding_box = {**photo.bounding_box, "y1": .24}
+        await db.commit()
+    changed = await view()
+    assert all(p["needs_check"] for p in changed["photos"])
+    assert (await client.post(confirm, json={"revision": changed["revision"]})).status_code == 200
+    assert (await client.get(base + "/export")).status_code == 200
+    paths[second].unlink()
+    changed = await view()
+    assert changed["state"] == "check" and not next(p for p in changed["photos"] if p["id"] == second)["image"]
+    assert (await client.post(confirm, json={"revision": changed["revision"]})).status_code == 409
+
+
+def test_changed_file_on_an_otherwise_ready_page_requires_new_approval(tmp_path):
+    from uuid import uuid4
+    from app.config import Settings
+    from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+    from app.services.library import checked_photo_signatures, page_review
+
+    path = tmp_path / "ready.jpg"
+    path.write_bytes(jpg("green"))
+    page = Page(id=uuid4(), status=PageStatus.completed, file_hash_sha256="b" * 64, original_filename="scan.jpg")
+    photo = ExtractedPhoto(id=uuid4(), geometry_valid=True, status=PhotoStatus.completed, storage_path=str(path))
+    config = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+    view, digest = page_review(page, [photo], config)
+    assert view["state"] == "ready"
+    page.processing_metadata = {"customer_checked_crops": digest, "customer_checked_photos": checked_photo_signatures(page, view["photos"])}
+    path.write_bytes(jpg("purple"))
+    changed, _ = page_review(page, [photo], config)
+    assert changed["state"] == "check" and "changed since approval" in changed["reason"]
+    assert changed["photos"][0]["needs_check"]
+    assert changed["revision"] != view["revision"]
+
+
 async def test_scan_check_and_photo_downloads_match_visible_results(client, monkeypatch):
     from app.database import get_session_factory
     from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus

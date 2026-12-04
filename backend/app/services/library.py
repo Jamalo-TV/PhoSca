@@ -345,6 +345,29 @@ def _bind_review_files(page: Page, photos: list[ExtractedPhoto], items: list[dic
     return sha256(json.dumps([page.file_hash_sha256, crops], sort_keys=True).encode()).hexdigest()
 
 
+def checked_photo_signatures(page: Page, items: list[dict]) -> dict[str, str]:
+    # The bound image URL identifies the photo, the displayed variant and the exact JPEG bytes.
+    return {
+        str(item["id"]): sha256(json.dumps(
+            [page.file_hash_sha256, item["image"], item["box"], item["corners"]], sort_keys=True,
+        ).encode()).hexdigest()
+        for item in items if item["image"]
+    }
+
+
+async def preserve_previous_crop_checks(session: AsyncSession, page: Page) -> None:
+    """Recover individual approvals from a pre-upgrade page receipt before the first edit."""
+    metadata = page.processing_metadata or {}
+    if "customer_checked_photos" in metadata or not is_sha256(metadata.get("customer_checked_crops")):
+        return
+    photos = (await session.scalars(select(ExtractedPhoto).where(
+        ExtractedPhoto.page_id == page.id, ExtractedPhoto.active_detection(),
+    ).order_by(ExtractedPhoto.created_at, ExtractedPhoto.id))).all()
+    items = [describe_photo(photo) for photo in photos]
+    if _bind_review_files(page, photos, items) == metadata["customer_checked_crops"]:
+        page.processing_metadata = {**metadata, "customer_checked_photos": checked_photo_signatures(page, items)}
+
+
 def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *, german: bool = False) -> tuple[dict, str | None]:
     items = [describe_photo(photo) for photo in photos]
     # Bind the decision to the visible results; a later edit or rescan can ask again.
@@ -400,6 +423,15 @@ def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *,
         approved_crops = metadata.get("customer_checked_crops")
         if approved_crops is not None:
             checked = is_sha256(approved_crops) and digest == approved_crops
+        prior = metadata.get("customer_checked_photos")
+        if not checked and isinstance(prior, dict) and prior:
+            signatures = checked_photo_signatures(page, items)
+            for photo, item in zip(photos, items, strict=True):
+                key = str(photo.id)
+                if key in prior and item["image"] and photo.geometry_valid and photo.status != PhotoStatus.failed:
+                    item["needs_check"] = signatures[key] != prior[key]
+                    if not item["needs_check"]:
+                        accepted_sources.add(photo.id)
         if not items:
             reason = ("PhoSca hat keine Fotos gefunden. Markiere fehlende Fotos oder bestätige die Seite ohne Fotos."
                       if german else "We couldn’t find any photos. You can mark a photo on this page or keep the page as it is.")
@@ -410,6 +442,9 @@ def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *,
                  for photo, item in zip(photos, items)):
             reason = ("Ein markierter Rahmen enthält denselben Aufdruck wie ein leeres Formular. Prüfe, ob darin ein separates Foto liegt."
                       if german else "An outlined item shares printing with a blank form on this page. Check whether it holds a separate photograph.")
+        elif approved_crops is not None and not checked:
+            reason = ("Die Fotos auf dieser Seite haben sich seit der Freigabe geändert. Prüfe die aktuelle Auswahl."
+                      if german else "The photos on this page have changed since approval. Check the current selection.")
         elif any(item["needs_check"] for item in items):
             reason = ("Prüfe, ob die markierten Rahmen genau an den Fotokanten liegen."
                       if german else "Take a look at the outlines. Do they follow the edges of your photos?")
