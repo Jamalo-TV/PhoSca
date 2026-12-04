@@ -13,6 +13,28 @@ def jpg(color):
     return image.getvalue()
 
 
+def test_shared_form_printing_can_be_confirmed_without_adjusting_corners(tmp_path):
+    from uuid import uuid4
+    from app.config import Settings
+    from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+    from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
+    from app.services.library import page_review
+
+    path = tmp_path / "keepsake.jpg"
+    path.write_bytes(jpg("green"))
+    settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost")
+    page = Page(id=uuid4(), original_filename="album.jpg", file_hash_sha256="d" * 64, status=PageStatus.review_needed)
+    photo = ExtractedPhoto(id=uuid4(), storage_path=str(path), geometry_valid=True, status=PhotoStatus.review_needed,
+                           enhancement_applied={"segmentation_review_reasons": [MATCHING_FORM_PRINT],
+                                                "review_reasons": [MATCHING_FORM_PRINT]})
+    result, receipt = page_review(page, [photo], settings)
+    assert result["state"] == "check" and "separate photograph" in result["reason"]
+    assert result["photos"][0]["image"] and result["photos"][0]["needs_check"]
+    page.processing_metadata = {"customer_checked_crops": receipt}
+    approved, _ = page_review(page, [photo], settings)
+    assert approved["state"] == "ready" and not approved["photos"][0]["needs_check"]
+
+
 async def test_local_production_exports_only_confirmed_pages_with_stable_names(client, monkeypatch):
     from datetime import datetime, timedelta, timezone
 

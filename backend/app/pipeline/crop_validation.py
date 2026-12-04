@@ -82,7 +82,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         "layout_inference": layout,
         "transformer_inference": transformer,
         "local_paper_rejection": 2 if settings.enable_classical_segmentation_fallback else None,
-        "blank_ruled_form_rejection": 1 if settings.enable_precise_photo_crops else None,
+        "blank_ruled_form_rejection": 2 if settings.enable_precise_photo_crops else None,
         "concentric_mount_resolution": (
             2 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None
         ),

@@ -31,11 +31,14 @@ from app.pipeline.quality import evaluate_segmentation_geometry
 from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
+    MATCHING_FORM_PRINT,
     SOURCE_CONTOUR_REVISION,
     is_blank_ruled_form,
+    matches_printed_stock,
     only_backing_outside_print,
     paper_and_edge_rejection_reasons,
     paper_around_nested_print,
+    printed_stock_features,
 )
 
 _CLASSICAL_MIN_AREA_RATIO = 0.02
@@ -3389,8 +3392,23 @@ def segment_album_page(
              if detection.geometry_valid and detection.mask.get("polygon")
              and is_blank_ruled_form(original, _detection_polygon(detection))}
     if forms:
-        result = SegmentationResult([d for index, d in enumerate(result.detections) if index not in forms],
-                                    {**result.metadata, "ruled_form_rejections": forms})
+        templates = []
+        for index in forms:
+            features = printed_stock_features(original, _detection_polygon(result.detections[index]))
+            if features is not None:
+                templates.append(features)
+            if len(templates) == 4:
+                break
+        remaining = []
+        for index, detection in enumerate(result.detections):
+            if index in forms:
+                continue
+            if templates and detection.geometry_valid:
+                features = printed_stock_features(original, _detection_polygon(detection))
+                if features is not None and any(matches_printed_stock(template, features) for template in templates):
+                    detection = replace(detection, review_reasons=[*detection.review_reasons, MATCHING_FORM_PRINT])
+            remaining.append(detection)
+        result = SegmentationResult(remaining, {**result.metadata, "ruled_form_rejections": forms})
     if model_path is None:
         return _refine_source_contours(original, result, settings, protected_regions)
 

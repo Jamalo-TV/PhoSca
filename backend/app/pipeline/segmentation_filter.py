@@ -11,6 +11,7 @@ from app.pipeline.print_edges import _edge_band
 SOURCE_CONTOUR_REVISION = 4
 DETECTION_MAX_DIM = 1600
 CONTRAST_COMPONENT_SOURCE = "contrast_component"
+MATCHING_FORM_PRINT = "MATCHING_FORM_PRINT"
 
 
 _FRAME_SIZE = 96
@@ -134,6 +135,49 @@ def is_blank_ruled_form(image: np.ndarray, polygon: np.ndarray) -> bool:
         return False
     ink = np.uint8(gray < paper - 25)
     return _blank_form_fields(ink) or _blank_form_fields(np.ascontiguousarray(ink.T))
+
+
+def printed_stock_features(image: np.ndarray, polygon: np.ndarray) -> tuple | None:
+    """Read the printing inside the proposed paper without including its mounting edge."""
+    try:
+        quad, _ = quad_from_polygon(normalized_vertices_to_pixels(polygon, *image.shape[1::-1]))
+    except ValueError:
+        return None
+    sides = np.linalg.norm(quad - np.roll(quad, -1, axis=0), axis=1)
+    size = (sides[:2] + sides[2:]) / 2
+    if min(size) < 64:
+        return None
+    width, height = map(int, np.rint(size * min(1.75, 460 / max(size))))
+    if min(width, height) < 16:
+        return None
+    target = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+    patch = cv2.warpPerspective(image, cv2.getPerspectiveTransform(quad, target), (width, height))
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    interior = np.zeros_like(gray)
+    interior[5:-5, 5:-5] = 255
+    points, descriptors = cv2.SIFT_create(nfeatures=360).detectAndCompute(gray, interior)
+    if descriptors is None or len(points) < 10:
+        return None
+    return np.float32([p.pt for p in points]), descriptors, np.float32([width, height])
+
+
+def matches_printed_stock(template: tuple, candidate: tuple) -> bool:
+    pairs = cv2.BFMatcher().knnMatch(template[1], candidate[1], k=2)
+    matches = [first for first, second in pairs if first.distance < .72 * second.distance]
+    if len(matches) < 10:
+        return False
+    source = np.float32([template[0][m.queryIdx] for m in matches])
+    target = np.float32([candidate[0][m.trainIdx] for m in matches])
+    transform, inliers = cv2.estimateAffinePartial2D(source, target, method=cv2.RANSAC, ransacReprojThreshold=2.25)
+    if transform is None or not .55 <= np.linalg.norm(transform[:, 0]) <= 1.8:
+        return False
+    # Repeated corners of a single glyph or points on one ruled line do not establish a shared design.
+    keep = inliers.ravel().astype(bool)
+    for points, size in ((source[keep], template[2]), (target[keep], candidate[2])):
+        if (len(np.unique(np.round(points), axis=0)) < 8 or max(np.ptp(points, axis=0) / size) < .22
+                or cv2.contourArea(cv2.convexHull(points)) < .003 * size.prod()):
+            return False
+    return True
 
 
 def _continuous_capture_surface(source: np.ndarray, start: float, end: float, depth: float) -> bool:

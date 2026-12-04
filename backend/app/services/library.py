@@ -21,6 +21,7 @@ from app.pipeline.crop_sampling import OWNED_BILINEAR
 from app.pipeline.crop_validation import CROP_VALIDATION_UNAVAILABLE, crop_validation_profile, segmentation_inference_error, transformer_run_matches
 from app.pipeline.geometry import normalized_polygon_overlap
 from app.pipeline.model_registry import artifact_digest
+from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
 from app.pipeline.source_footprint import jpeg_digest, matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
 
@@ -392,6 +393,10 @@ def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *,
         elif any(not item["image"] for item in items):
             reason = ("Ein Rahmen muss korrigiert werden, damit PhoSca das Foto zuschneiden kann."
                       if german else "An outline needs adjusting before its photo can be saved.")
+        elif any(item["needs_check"] and MATCHING_FORM_PRINT in ((photo.enhancement_applied or {}).get("segmentation_review_reasons") or [])
+                 for photo, item in zip(photos, items)):
+            reason = ("Ein markierter Rahmen enthält denselben Aufdruck wie ein leeres Formular. Prüfe, ob darin ein separates Foto liegt."
+                      if german else "An outlined item shares printing with a blank form on this page. Check whether it holds a separate photograph.")
         elif any(item["needs_check"] for item in items):
             reason = ("Prüfe, ob die markierten Rahmen genau an den Fotokanten liegen."
                       if german else "Take a look at the outlines. Do they follow the edges of your photos?")

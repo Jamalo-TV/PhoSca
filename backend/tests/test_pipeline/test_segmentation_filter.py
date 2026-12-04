@@ -18,10 +18,11 @@ def test_blank_ruled_forms_use_native_source_and_keep_captioned_photos(monkeypat
     cv2.putText(card, "Field notes", (28, 184), cv2.FONT_HERSHEY_SIMPLEX, .65, (64, 62, 63), 1, cv2.LINE_AA)
     photo = card.copy()
     photo[132:176, 214:285] = np.random.default_rng(9).integers(25, 230, (44, 71, 3), dtype=np.uint8)
-    page = np.full((300, 740, 3), 65, np.uint8)
+    page = np.full((300, 1110, 3), 65, np.uint8)
     page[30:270, 15:355] = card
     page[30:270, 386:726] = photo
-    polygons = [_rectangle(x / 739, 30 / 299, (x + 339) / 739, 269 / 299) for x in (15, 386)]
+    page[30:270, 755:1095] = np.random.default_rng(23).integers(25, 230, (240, 340, 3), dtype=np.uint8)
+    polygons = [_rectangle(x / 1109, 30 / 299, (x + 339) / 1109, 269 / 299) for x in (15, 386, 755)]
     settings = Settings(DATABASE_URL="sqlite+aiosqlite://", REDIS_URL="redis://localhost",
                         ENABLE_CLASSICAL_SEGMENTATION_FALLBACK=False)
     monkeypatch.setattr(segmentation, "_refine_source_contours", lambda _, result, *_args: result)
@@ -29,7 +30,9 @@ def test_blank_ruled_forms_use_native_source_and_keep_captioned_photos(monkeypat
         records = [segmentation.SegmentationDetection({}, {"polygon": p}, .95, 1.4, True, []) for p in polygons]
         monkeypatch.setattr(segmentation, "_segment_album_page", lambda *_: segmentation.SegmentationResult(records, {}))
         result = segmentation.segment_album_page(np.zeros_like(page), settings, source_image=page)
-        assert result.detections == records[1:]
+        matched, unrelated = result.detections
+        assert matched.mask == records[1].mask and matched.review_reasons == [segmentation.MATCHING_FORM_PRINT]
+        assert unrelated == records[2]
         assert result.metadata["ruled_form_rejections"] == {0: polygons[0]}
         assert segmentation.segment_album_page(np.zeros_like(page), settings).detections == records
         page = np.rot90(page)
