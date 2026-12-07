@@ -1,12 +1,12 @@
-param([switch]$Register)
+param([switch]$Register, [string]$OutputDirectory)
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $build = Join-Path $root "desktop/build"
 $sdk = Join-Path $build "sdk"
-$bundle = Join-Path $build "enterprise"
+$bundle = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $build "enterprise" }
 $exe = Join-Path $bundle "PhoSca.exe"
-if (Test-Path -LiteralPath $exe) {
+if (!$OutputDirectory -and (Test-Path -LiteralPath $exe)) {
     try {
         $probe = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
         $probe.Dispose()
@@ -45,7 +45,9 @@ $icon = Join-Path $root "desktop/PhoSca.ico"
 & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /utf8output "/out:$exe" "/win32icon:$icon" /reference:System.Web.Extensions.dll "/reference:$core" "/reference:$winforms" (Join-Path $root "desktop/PhoSca.cs") (Join-Path $root "desktop/FolderDialog.cs") (Join-Path $root "desktop/LocalBackend.cs")
 if ($LASTEXITCODE -ne 0) { throw "PhoSca Enterprise konnte nicht gebaut werden." }
 Copy-Item -LiteralPath $core, $winforms, $loader -Destination $bundle -Force
-Set-Content -LiteralPath (Join-Path $build "current-executable.txt") -Value $exe -Encoding utf8
+if (!$OutputDirectory) {
+    Set-Content -LiteralPath (Join-Path $build "current-executable.txt") -Value $exe -Encoding utf8
+}
 if ($Register) {
     $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
     $shortcutPath = Join-Path $programs "PhoSca Enterprise.lnk"

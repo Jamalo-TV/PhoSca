@@ -4,7 +4,9 @@ Local-first photo album digitization stack for high-resolution album page ingest
 
 ## PhoSca für Windows
 
-Führe `./build_desktop.ps1 -Register` aus, um die App zu bauen und **PhoSca Enterprise** im Windows-Startmenü verfügbar zu machen. Du kannst sie auch über `./start_phosca.ps1` starten. Enterprise lädt seine Oberfläche aus dem App-Ordner und spricht über lokale Pipes mit dem Python-Scanprozess. Windows WebView2 und Python 3.11 oder neuer mit den Abhängigkeiten aus `backend/requirements.txt` werden benötigt. Der Launcher nutzt bevorzugt die Python-Umgebung unter `.venv`. Die SQLite-Datenbank und die Scans liegen unter `%LOCALAPPDATA%\PhoSca\production`.
+Lade `PhoSca-Windows-x64.zip` aus den [GitHub Releases](https://github.com/Jamalo-TV/PhoSca/releases/latest) herunter, entpacke den ganzen Ordner und öffne `PhoSca.exe`. Das Paket enthält Python, das Scan-Backend und die Modelle. Falls Windows WebView2 oder die Visual-C++-Laufzeit fehlt, liegen die Microsoft-Offline-Installer in `Prerequisites`. Die SQLite-Datenbank und die Scans liegen unter `%LOCALAPPDATA%\PhoSca\production`.
+
+Für die Entwicklung baut `./build_desktop.ps1 -Register` die App und trägt sie ins Startmenü ein. `./start_phosca.ps1` startet sie ebenfalls aus dem Checkout mit der lokalen Python-Umgebung. `./build_windows_release.ps1` baut das vollständige Downloadpaket aus einem eingecheckten Stand.
 
 Wähle beim Anlegen eines Auftrags den Eingangsordner und optional einen Zielordner für Fotos. **Neue Seiten automatisch scannen** startet die Verarbeitung, sobald eine neue unterstützte Bilddatei vollständig im Eingangsordner liegt. Im manuellen Modus sammelst du die Seiten und klickst auf **Seiten scannen**. Über **Neues Fenster** oder **Strg+N** kannst du gleichzeitig einen weiteren Auftrag öffnen.
 

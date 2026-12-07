@@ -42,7 +42,9 @@ internal sealed class DesktopSession : ApplicationContext
 
     private async Task<LocalBackend> StartBackend()
     {
-        var root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", ".."));
+        var root = AppDomain.CurrentDomain.BaseDirectory;
+        if (!File.Exists(Path.Combine(root, "desktop", "run_backend.py")))
+            root = Path.GetFullPath(Path.Combine(root, "..", "..", ".."));
         backend = new LocalBackend(root, dataDirectory);
         await backend.Ready;
         return backend;

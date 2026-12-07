@@ -31,10 +31,13 @@ internal sealed class LocalBackend : IDisposable
     internal LocalBackend(string root, string data)
     {
         var python = Environment.GetEnvironmentVariable("PHOSCA_PYTHON");
+        var bundledPython = Path.Combine(root, "python", "python.exe");
         var venv = Path.Combine(root, ".venv", "Scripts", "python.exe");
-        if (string.IsNullOrEmpty(python)) python = File.Exists(venv) ? venv : "python.exe";
+        if (string.IsNullOrEmpty(python))
+            python = File.Exists(bundledPython) ? bundledPython : File.Exists(venv) ? venv : "python.exe";
+        var options = python == bundledPython ? "-I -u " : "-u ";
         log = Path.Combine(data, "phosca.log");
-        var info = new ProcessStartInfo(python, "-u \"" + Path.Combine(root, "desktop", "run_backend.py")
+        var info = new ProcessStartInfo(python, options + "\"" + Path.Combine(root, "desktop", "run_backend.py")
             + "\" --data \"" + Path.GetFullPath(data).TrimEnd(Path.DirectorySeparatorChar) + "\"") {
             WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
