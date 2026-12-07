@@ -99,10 +99,11 @@ export async function getReviewProgress() {
   return parseResponse(await fetch("/api/v1/review/progress"));
 }
 
-export async function patchBoundingBox(photoId, boundingBox, segmentationMask = null) {
+export async function patchBoundingBox(photoId, boundingBox, segmentationMask = null, editId) {
   const body = segmentationMask ? { bounding_box: boundingBox, segmentation_mask: segmentationMask } : { bounding_box: boundingBox };
+  const query = editId ? `?${new URLSearchParams({ edit_id: editId })}` : "";
   return parseResponse(
-    await fetch(`/api/v1/photos/${photoId}/bounding-box`, {
+    await fetch(`/api/v1/photos/${photoId}/bounding-box${query}`, {
       method: "PATCH",
       headers: jsonHeaders,
       body: JSON.stringify(body),
@@ -121,6 +122,14 @@ export async function addPhotoDetection(pageId, photoId, boundingBox, segmentati
 export async function removePhotoDetection(photoId, { incorrectOutline = false } = {}) {
   const query = incorrectOutline ? "?incorrect_outline=true" : "";
   return parseResponse(await fetch(`/api/v1/photos/${photoId}${query}`, { method: "DELETE" }));
+}
+
+export async function replayCropEdit(photoId, editId, direction) {
+  return parseResponse(await fetch(`/api/v1/photos/${photoId}/crop-edits/${editId}/${direction}`, { method: "PUT" }));
+}
+
+export async function restorePhotoDetection(photoId) {
+  return parseResponse(await fetch(`/api/v1/photos/${photoId}/restore-detection`, { method: "POST" }));
 }
 
 export async function patchOcr(ocrId, payload) {

@@ -10,7 +10,7 @@ import {
 } from "./customerApi.js";
 import { Notice, Spin, UploadButton } from "./LibraryControls.jsx";
 import { PageCheck } from "./PageCheck.jsx";
-import { enterpriseError, exportState, isScanning, needsReview, orderCardState } from "./enterpriseState.js";
+import { enterpriseError, exportPhotosByStatus, isScanning, needsReview, orderCardState } from "./enterpriseState.js";
 import enterpriseMark from "./enterprise-mark.png";
 import "./customer.css";
 import "./enterprise-fonts.css";
@@ -20,6 +20,8 @@ const statuses = {
   uploaded: "Wartet auf Start", queued: "In Warteschlange", processing: "Wird verarbeitet",
   check: "Prüfung erforderlich", ready: "Bereit", failed: "Fehlgeschlagen",
 };
+const pageStatus = (page, automatic) => automatic && page.state === "uploaded"
+  ? "Wartet auf Auto-Scan" : statuses[page.state];
 const orderStatuses = {
   empty: "Wartet auf Seiten", pending: "Offen", processing: "In Bearbeitung",
   check: "Prüfung erforderlich", completed: "Verarbeitet", failed: "Fehler",
@@ -208,7 +210,7 @@ function Orders({ onReady }) {
   </main>;
 }
 
-function OrderOverview({ pages, photoCount, hasInputFolder, inputAction, onOpen }) {
+function OrderOverview({ pages, photoCount, folders, inputAction, onOpen }) {
   const working = pages.filter(isScanning).length;
   return <div className="pp-overview">
     <section className="pp-board" aria-labelledby="pp-input"><header>
@@ -216,14 +218,14 @@ function OrderOverview({ pages, photoCount, hasInputFolder, inputAction, onOpen 
       <span className="pp-count">{count(pages.length, "Seite", "Seiten")}</span></header>
       {!!working && <p className="pp-scan-status" role="status"><Spin />{count(working, "Seite wird verarbeitet", "Seiten werden verarbeitet")}</p>}
       {pages.length ? <ul className="pp-grid pp-page-grid">{pages.map(page => <li key={page.id}>
-        <button type="button" className={`pp-tile is-${page.state}`} onClick={() => onOpen(page)} aria-label={`Seite ${page.number} · ${statuses[page.state]}`}>
+        <button type="button" className={`pp-tile is-${page.state}`} onClick={() => onOpen(page)} aria-label={`Seite ${page.number} · ${pageStatus(page, folders?.auto_scan)}`}>
           <span className="pp-thumb"><img loading="lazy" src={thumbnail(pageImage(page.id))} alt="" />
             {page.state === "processing" && <span className="pp-sweep" aria-hidden="true" />}</span>
-          <strong>Seite {page.number}</strong><small>{statuses[page.state]}</small>
+          <strong>Seite {page.number}</strong><small>{pageStatus(page, folders?.auto_scan)}</small>
         </button></li>)}</ul> : <div className="pp-board-empty pp-input-empty">
         <FileImage aria-hidden="true" />
         <h3>Noch keine Seiten</h3>
-        <p>{desktop ? hasInputFolder ? "Lege gescannte Albumseiten im Eingangsordner ab."
+        <p>{desktop ? folders?.input_directory ? "Lege gescannte Albumseiten im Eingangsordner ab."
           : "Wähle in den Einstellungen einen Eingangsordner." : "Importiere gescannte Albumseiten, um die Fotoerkennung zu starten."}</p>
         {inputAction}
       </div>}
@@ -249,13 +251,17 @@ function OrderOverview({ pages, photoCount, hasInputFolder, inputAction, onOpen 
 function Order({ id, onReady }) {
   const [order, setOrder] = useState(null);
   const [view, setView] = useState(null);
+  const [cropHistories, setCropHistories] = useState({});
   const [editing, setEditing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [exportFormat, setExportFormat] = useState("jpg");
+  const [exportScope, setExportScope] = useState("ready");
+  const [markedPhotos, setMarkedPhotos] = useState(() => new Set());
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
-  const [exportFailed, setExportFailed] = useState(false);
   const sequence = useRef(0);
   const reviewHead = useRef(null);
   const refresh = useCallback(async () => {
@@ -282,37 +288,47 @@ function Order({ id, onReady }) {
 
   const pages = order?.pages || [];
   const photoCount = pages.reduce((total, page) => total + page.photos.length, 0);
-  const page = pages.find(item => item.id === view?.ids[view.index]);
+  const page = pages.find(item => item.id === view?.pageId);
+  const viewIds = view?.ids?.filter(id => pages.some(item => item.id === id)) || pages.map(item => item.id);
+  const viewIndex = viewIds.indexOf(page?.id);
+  const hasNext = viewIndex + 1 < viewIds.length;
   const active = pages.some(isScanning);
   const pending = pages.filter(item => item.state === "uploaded").length;
   const flagged = pages.filter(needsReview);
   const folders = order?.folders;
   const target = folders?.output_directory || folders?.input_directory;
-  const status = exportState(pages, { working: busy === "scan" || busy === "export", failed: exportFailed || loadError || folders?.warning, hasTarget: !desktop || !!target });
-  const canExport = pages.every(item => item.state === "ready") && pages.some(item => item.photos.length) && (!desktop || target);
+  const available = exportPhotosByStatus(pages);
+  const canExport = available.all.length > 0 && (!desktop || !!target);
+  const individualExport = exportScope === "selected";
+  const exportPhotoIds = individualExport ? available.all.filter(photo => markedPhotos.has(photo.id)).map(photo => photo.id) : [];
+  const missingPhotos = individualExport && exportPhotoIds.length !== markedPhotos.size;
+  const exportDisabled = !!busy || editing || (individualExport ? !exportPhotoIds.length || missingPhotos : !available[exportScope].length);
+  const exportWorking = busy === "export" || (!canExport && (busy === "scan" || active));
 
   async function run(action, work) {
     if (busy || editing) return;
     setBusy(action); setError(""); setNotice("");
     try { await work(); await refresh(); setLoadError(""); }
-    catch (err) {
-      setError(enterpriseError(err));
-      if (action === "export") setExportFailed(true);
-    }
+    catch (err) { setError(enterpriseError(err)); }
     finally { setBusy(""); }
   }
 
-  function openPages(items, mode, photoId) {
+  function openPages(items, mode, photoId, pageId = items[0]?.id) {
     if (editing || !items.length) return;
-    setView({ ids: items.map(item => item.id), index: 0, mode, photoId });
+    setView({ ids: mode ? items.map(item => item.id) : null, pageId, mode, photoId });
+    setNotice("");
   }
 
   function step(direction) {
-    setView(current => ({ ...current, index: current.index + direction, photoId: null }));
+    const pageId = viewIds[viewIndex + direction];
+    if (!pageId) return;
+    setView(current => ({ ...current, pageId, photoId: null }));
+    setNotice("");
   }
 
   function onKept() {
-    if (view.index + 1 < view.ids.length) step(1);
+    setEditing(false);
+    if (hasNext) step(1);
     else if (view.mode) {
       setView(null);
       setNotice("Prüfrunde beendet.");
@@ -322,21 +338,23 @@ function Order({ id, onReady }) {
 
   function exportPhotos() {
     run("export", async () => {
-      const result = await exportDesktopPhotos(id);
-      setExportFailed(false);
+      const result = await exportDesktopPhotos(id, exportFormat, exportScope, individualExport ? exportPhotoIds : undefined);
+      setShowExport(false);
       setNotice(result.written ? `${count(result.written, "Foto gespeichert", "Fotos gespeichert")} · ${result.folder}`
-        : "Die fertigen Fotos sind bereits im Zielordner vorhanden.");
+        : "Die ausgewählten Fotos sind bereits im Zielordner vorhanden.");
     });
   }
 
-  function exportAction() {
-    if (status === "check" || (status === "failed" && flagged.length)) openPages(flagged, "flagged");
-    else exportPhotos();
+  function toggleMarkedPhoto(id) {
+    setMarkedPhotos(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
-  const exportLabel = status === "working" ? busy === "export" ? "Fotos werden exportiert" : "Verarbeitung läuft"
-    : status === "check" ? "Export · Seiten prüfen" : status === "failed" ? "Export · Fehler"
-      : desktop ? "Fotos exportieren" : "ZIP herunterladen";
+  const exportLabel = busy === "export" ? "Fotos werden exportiert" : exportWorking ? "Verarbeitung läuft" : "Fotos exportieren";
   const importAction = !desktop && <UploadButton primary={!pages.length} busy={busy === "upload"} disabled={!!busy || editing}
     busyLabel="Scans werden importiert…" onFiles={files => run("upload", () => uploadFiles(id, files, { analyze: false }))}>Scandateien importieren</UploadButton>;
 
@@ -355,39 +373,92 @@ function Order({ id, onReady }) {
           {pending > 0 && !folders?.auto_scan && <button className="ps-btn ps-primary" disabled={!!busy || editing || active}
             onClick={() => run("scan", () => startScan(id, { onlyUploaded: true }))}>
             {busy === "scan" ? <Spin /> : <ScanLine />}{count(pending, "Seite scannen", "Seiten scannen")}</button>}
-          {!desktop && canExport && status === "ready" ? <a className="ps-btn ps-primary" href={productionArchive(id)} download><Download />{exportLabel}</a> :
-            <button className={`ps-btn pp-export-button is-${status}`} disabled={!!busy || editing || status === "working" || status === "waiting" || (!flagged.length && (!desktop || !canExport))}
-              title={desktop && !target ? "Lege einen Eingangs- oder Zielordner fest." : undefined} onClick={exportAction}>
-              {status === "working" ? <Spin /> : <Download />}{exportLabel}</button>}
+          <button className={`ps-btn pp-export-button is-${exportWorking ? "working" : canExport ? "ready" : "waiting"}`}
+              disabled={!!busy || editing || !canExport} aria-expanded={canExport ? showExport : undefined}
+              title={desktop && !target ? "Lege einen Eingangs- oder Zielordner fest." : undefined} onClick={() => setShowExport(current => !current)}>
+              {exportWorking ? <Spin /> : <Download />}{exportLabel}</button>
         </div>
       </header>
       {order.description && <p className="pp-notes">{order.description}</p>}
       {showSettings && desktop && <FolderSettings folders={folders} busy={!!busy || editing}
         onSave={values => run("folders", async () => {
           await saveDesktopFolders(id, values);
-          setShowSettings(false); setExportFailed(false); setNotice("Auftragseinstellungen gespeichert.");
+          setShowSettings(false); setNotice("Auftragseinstellungen gespeichert.");
         })} onCancel={() => setShowSettings(false)} />}
+      {showExport && canExport && <section className="pp-form ps-form" aria-labelledby="pp-export-title">
+        <h2 id="pp-export-title">Fotos exportieren</h2>
+        <div className="pp-export-fields">
+          <label>Auswahl<select value={exportScope} disabled={!!busy || editing} aria-describedby="pp-export-scope-hint"
+            onChange={event => setExportScope(event.target.value)}>
+            <option value="ready" disabled={!available.ready.length}>Nur fertige Fotos ({available.ready.length})</option>
+            <option value="all">Alle verfügbaren Fotos ({available.all.length})</option>
+            <option value="review" disabled={!available.review.length}>Nur noch nicht fertige Fotos ({available.review.length})</option>
+            <option value="selected">Einzelne Fotos auswählen</option>
+          </select></label>
+          <label>Dateiformat<select value={exportFormat} disabled={!!busy || editing}
+            onChange={event => setExportFormat(event.target.value)} aria-describedby={exportFormat === "original" ? "pp-export-format-hint" : undefined}>
+            <option value="jpg">JPG</option>
+            <option value="png">PNG</option>
+            <option value="webp">WebP</option>
+            <option value="tiff">TIFF</option>
+            <option value="original">Dateiendung des Scans beibehalten</option>
+          </select></label>
+        </div>
+        <small id="pp-export-scope-hint">Fertige Fotos stammen von Seiten mit dem Status „Bereit“.
+          {active && " Zuschnitte von Seiten in Verarbeitung kommen nach dem Scan hinzu."}</small>
+        {exportFormat === "original" && <small id="pp-export-format-hint">Für nicht unterstützte Scanformate wie Kamera-RAW wird JPG verwendet.</small>}
+        {individualExport && <div>
+          <div className="ps-actions pp-export-selection">
+            <p role="status">{count(markedPhotos.size, "Foto ausgewählt", "Fotos ausgewählt")}</p>
+            <button type="button" className="ps-btn" aria-controls="pp-export-photo-list"
+              disabled={!!busy || editing || (!missingPhotos && exportPhotoIds.length === available.all.length)}
+              onClick={() => setMarkedPhotos(new Set(available.all.map(photo => photo.id)))}>Alle markieren</button>
+          </div>
+          {missingPhotos && <Notice error>Mindestens ein markiertes Foto ist nicht mehr verfügbar.
+            <button type="button" className="ps-link" onClick={() => setMarkedPhotos(new Set(exportPhotoIds))}>Fehlende Markierungen entfernen</button>
+          </Notice>}
+          <ul id="pp-export-photo-list" className="pp-grid pp-photo-grid pp-export-grid" aria-label="Fotos für den Export">
+            {available.all.map(photo => <li key={photo.id}><label className="pp-tile">
+              <input type="checkbox" checked={markedPhotos.has(photo.id)} disabled={!!busy || editing}
+                aria-label={`Seite ${photo.pageNumber}, Foto ${photo.number}`} onChange={() => toggleMarkedPhoto(photo.id)} />
+              <span className="pp-thumb"><img loading="lazy" src={thumbnail(photo.image)} alt="" /></span>
+              <strong>Foto {photo.number}</strong><small>Seite {photo.pageNumber}{photo.ready ? "" : " · Prüfen"}</small>
+            </label></li>)}
+          </ul>
+        </div>}
+        <div className="ps-actions pp-form-actions">
+          <button type="button" className="ps-btn" disabled={busy === "export"} onClick={() => setShowExport(false)}>Schließen</button>
+          {desktop ? <button className="ps-btn ps-primary" disabled={exportDisabled} onClick={exportPhotos}>
+            {busy === "export" ? <Spin /> : <Download />}{busy === "export" ? "Wird exportiert…" : "Fotos speichern"}</button> :
+            individualExport ? <form method="post" action={productionArchive(id, exportFormat, exportScope)}>
+              {exportPhotoIds.map(photoId => <input key={photoId} type="hidden" name="photo_ids" value={photoId} />)}
+              <button className="ps-btn ps-primary" disabled={exportDisabled}><Download />ZIP herunterladen</button>
+            </form> : exportDisabled ? <button className="ps-btn ps-primary" disabled><Download />ZIP herunterladen</button> :
+                <a className="ps-btn ps-primary" href={productionArchive(id, exportFormat, exportScope)} download><Download />ZIP herunterladen</a>}
+        </div>
+      </section>}
       <Notice error>{folders?.warning}</Notice>
       <Notice>{notice}</Notice>
       {page ? <>
         <div className="pp-review-bar" ref={reviewHead} tabIndex={-1}>
           <button className="ps-link" disabled={editing} onClick={() => setView(null)}><ArrowLeft />Zur Übersicht</button>
-          <div className="pp-review-position"><strong>Seite {page.number}</strong><span className={`pp-state is-${page.state}`}>{statuses[page.state]}</span>
-            {view.mode && <small>{view.index + 1} von {view.ids.length} in dieser Prüfrunde</small>}</div>
-          {view.mode && <div className="ps-actions">
-            <button className="ps-btn" disabled={editing || view.index === 0} onClick={() => step(-1)}><ChevronLeft />Zurück</button>
-            <button className="ps-btn" disabled={editing} onClick={() => view.index + 1 < view.ids.length ? step(1) : setView(null)}>
-              {view.index + 1 < view.ids.length ? <>Weiter<ChevronRight /></> : <>Prüfung beenden<Check /></>}</button>
-          </div>}
+          <div className="pp-review-position"><strong>Seite {page.number}</strong><span className={`pp-state is-${page.state}`}>{pageStatus(page, folders?.auto_scan)}</span>
+            {view.mode && <small>{viewIndex + 1} von {viewIds.length} in dieser Prüfrunde</small>}</div>
+          <div className="ps-actions" role="group" aria-label="Seiten wechseln">
+            <button className="ps-btn" disabled={editing || viewIndex === 0} onClick={() => step(-1)}><ChevronLeft />Vorherige Seite</button>
+            <button className="ps-btn" disabled={editing || (!hasNext && !view.mode)} onClick={() => hasNext ? step(1) : setView(null)}>
+              {hasNext || !view.mode ? <>Nächste Seite<ChevronRight /></> : <>Prüfung beenden<Check /></>}</button>
+          </div>
         </div>
         {page.state === "failed" && <div className="pp-retry"><span>Seite {page.number} konnte nicht verarbeitet werden.</span>
           <button className="ps-btn" disabled={!!busy || active} onClick={() => run("scan", () => startScan(id, { pageId: page.id }))}>
             {busy === "scan" ? <Spin /> : <RotateCw />}Seite erneut verarbeiten</button></div>}
         <PageCheck key={page.id} inline collectionId={id} page={page} firstPhoto={view.photoId} refresh={refresh}
-          reviewAll={view.mode === "all"} hasNext={view.index + 1 < view.ids.length} onKept={onKept} onLocked={setEditing} />
+          history={cropHistories[page.id]} onHistoryChange={history => setCropHistories(current => ({ ...current, [page.id]: history }))}
+          reviewAll={view.mode === "all"} hasNext={hasNext} onKept={onKept} onLocked={setEditing} />
       </> : <>
-        <OrderOverview pages={pages} photoCount={photoCount} hasInputFolder={!!folders?.input_directory}
-          inputAction={importAction} onOpen={(selected, photoId) => openPages([selected], null, photoId)} />
+        <OrderOverview pages={pages} photoCount={photoCount} folders={folders}
+          inputAction={importAction} onOpen={(selected, photoId) => openPages(pages, null, photoId, selected.id)} />
         {!!pages.length && <div className="pp-review-actions ps-actions">
           {!!flagged.length && <button className="ps-btn pp-export-button is-check" disabled={!!busy} onClick={() => openPages(flagged, "flagged")}>
             <ClipboardCheck />{count(flagged.length, "Seite zur Prüfung", "Seiten zur Prüfung")}</button>}

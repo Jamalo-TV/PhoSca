@@ -17,9 +17,9 @@ from app.core.rate_limit import limiter
 from app.database import get_async_session
 from app.models import Album, AlbumStatus, ExtractedPhoto, Page, PageStatus
 from app.services.deletion import delete_page_with_assets
-from app.services.downloads import stream_zip
+from app.services.downloads import ExportFormat, stream_zip
 from app.services.library import (
-    album_contents, checked_photo_signatures, customer_files, describe_page, describe_production_page, page_review,
+    ExportScope, album_contents, checked_photo_signatures, customer_files, describe_page, describe_production_page, page_review,
     production_files,
 )
 from app.services.pipeline import process_pages_serialized
@@ -170,12 +170,29 @@ async def remove_page(
 async def export_production(
     album_id: UUID, session: AsyncSession = Depends(get_async_session), principal: Principal = Depends(get_principal),
     settings: Settings = Depends(get_settings),
+    format: ExportFormat | None = None, scope: ExportScope | None = None,
+):
+    return await production_archive(album_id, session, principal, settings, format, scope=scope)
+
+
+@router.post("/{album_id}/export")
+async def export_selected_production(
+    album_id: UUID, photo_ids: list[UUID] = Form(...), session: AsyncSession = Depends(get_async_session),
+    principal: Principal = Depends(get_principal), settings: Settings = Depends(get_settings),
+    format: ExportFormat | None = None,
+):
+    return await production_archive(album_id, session, principal, settings, format, scope="selected", photo_ids=set(photo_ids))
+
+
+async def production_archive(
+    album_id: UUID, session: AsyncSession, principal: Principal, settings: Settings, export_format: ExportFormat | None,
+    *, scope: ExportScope | None, photo_ids: set[UUID] | None = None,
 ):
     album = await open_collection(session, album_id, principal)
     if album.order_number is None:
         raise HTTPException(404, "Auftrag nicht gefunden.")
-    files = await production_files(session, album, settings)
-    return StreamingResponse(stream_zip(files), media_type="application/zip",
+    files = await production_files(session, album, settings, export_format, scope=scope, photo_ids=photo_ids)
+    return StreamingResponse(stream_zip(files, convert_images=export_format is not None), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{album.order_number}_PhoSca.zip"'})
 
 

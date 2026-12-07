@@ -3,6 +3,7 @@ from asyncio import to_thread
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -167,6 +168,24 @@ def _geometry_snapshot(photo: ExtractedPhoto) -> dict:
     }
 
 
+def _crop_snapshot(photo: ExtractedPhoto) -> dict:
+    # Each processing attempt creates its own files, so restoring their references also restores the pixels.
+    metadata = deepcopy(photo.enhancement_applied or {})
+    metadata.pop("review_provenance", None)
+    return {
+        **_geometry_snapshot(photo), "enhancement_applied": metadata,
+        "storage_path": photo.storage_path, "original_storage_path": photo.original_storage_path,
+        "phash": photo.phash, "is_duplicate_of": str(photo.is_duplicate_of) if photo.is_duplicate_of else None,
+    }
+
+
+async def _crop_edit(session: AsyncSession, photo_id: UUID, edit_id: UUID) -> AuditLog | None:
+    return await session.scalar(select(AuditLog).where(
+        AuditLog.entity_type == "crop_edit", AuditLog.entity_id == edit_id,
+        AuditLog.details["photo_id"].as_string() == str(photo_id),
+    ))
+
+
 async def _restore_review_provenance(session: AsyncSession, photo_id: UUID, review_provenance: dict) -> ExtractedPhoto:
     photo = await session.get(ExtractedPhoto, photo_id, populate_existing=True)
     if photo is None:
@@ -300,9 +319,46 @@ async def update_photo_bounding_box(
     session: AsyncSession = Depends(get_async_session),
     settings: Settings = Depends(get_settings),
     principal: Principal | None = Depends(require_write_principal),
+    edit_id: UUID | None = None,
 ) -> ExtractedPhoto:
     photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
-    return await _save_photo_geometry(session, photo, payload, settings, principal)
+    if edit_id and await _crop_edit(session, photo.id, edit_id):
+        return photo
+    return await _save_photo_geometry(session, photo, payload, settings, principal, edit_id=edit_id)
+
+
+@router.put("/photos/{photo_id}/crop-edits/{edit_id}/{direction}", status_code=status.HTTP_204_NO_CONTENT)
+async def replay_crop_edit(
+    photo_id: UUID, edit_id: UUID, direction: Literal["undo", "redo"],
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+    principal: Principal | None = Depends(require_write_principal),
+) -> Response:
+    photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
+    edit = await _crop_edit(session, photo.id, edit_id)
+    if edit is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Crop edit not found.")
+    source, target = ("after", "before") if direction == "undo" else ("before", "after")
+    current = _crop_snapshot(photo)
+    desired = edit.details[target]
+    if current != desired:
+        if current != edit.details[source]:
+            raise HTTPException(status.HTTP_409_CONFLICT, "The crop has changed since this edit.")
+        page = await session.get(Page, photo.page_id, with_for_update=True)
+        await preserve_previous_crop_checks(session, page)
+        provenance = (photo.enhancement_applied or {}).get("review_provenance", {})
+        for field, value in deepcopy(desired).items():
+            if field == "status":
+                value = PhotoStatus(value)
+            elif field == "is_duplicate_of" and value:
+                value = UUID(value)
+            setattr(photo, field, value)
+        photo.enhancement_applied = {**photo.enhancement_applied, "review_provenance": provenance}
+        await _finish_page_edit(session, page.id, settings, principal)
+        session.add(AuditLog(entity_type="photo", entity_id=photo.id, action=f"crop_edit_{direction}",
+                             details={"edit_id": str(edit_id)}))
+        await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.put("/pages/{page_id}/photos/{photo_id}", response_model=PhotoRead)
@@ -349,10 +405,35 @@ async def remove_photo_detection(
             "bounding_box": deepcopy(photo.bounding_box), "segmentation_mask": deepcopy(photo.segmentation_mask),
         }
         metadata["rejection_is_outline_correction"] = incorrect_outline
+        detached = await session.scalars(update(OCRResult).where(OCRResult.photo_id == photo.id)
+                                         .values(photo_id=None).returning(OCRResult.id))
+        metadata["rejection_detached_ocr"] = [str(ocr_id) for ocr_id in detached]
         photo.enhancement_applied = metadata
-        await session.execute(update(OCRResult).where(OCRResult.photo_id == photo.id).values(photo_id=None))
         session.add(AuditLog(entity_type="photo", entity_id=photo.id, action="detection_removed", details={"page_id": str(photo.page_id)}))
         await _finish_page_edit(session, photo.page_id, settings, principal, corrected=incorrect_outline)
+        await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/photos/{photo_id}/restore-detection", status_code=status.HTTP_204_NO_CONTENT)
+async def restore_photo_detection(
+    photo_id: UUID, session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings), principal: Principal | None = Depends(require_write_principal),
+) -> Response:
+    photo = await _photo_for_principal(session, photo_id, principal, for_update=True)
+    metadata = dict(photo.enhancement_applied or {})
+    if metadata.pop("review_rejected_detection", None) is not None:
+        page = await session.get(Page, photo.page_id, with_for_update=True)
+        await preserve_previous_crop_checks(session, page)
+        metadata.pop("rejection_is_outline_correction", None)
+        detached = [UUID(ocr_id) for ocr_id in metadata.pop("rejection_detached_ocr", [])]
+        if detached:
+            await session.execute(update(OCRResult).where(
+                OCRResult.id.in_(detached), OCRResult.page_id == photo.page_id, OCRResult.photo_id.is_(None),
+            ).values(photo_id=photo.id))
+        photo.enhancement_applied = metadata
+        await _finish_page_edit(session, page.id, settings, principal)
+        session.add(AuditLog(entity_type="photo", entity_id=photo.id, action="detection_restored", details={"page_id": str(page.id)}))
         await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -372,8 +453,10 @@ async def _finish_page_edit(
 
 async def _save_photo_geometry(
     session: AsyncSession, photo: ExtractedPhoto, payload: BoundingBoxUpdate, settings: Settings, principal: Principal | None,
+    *, edit_id: UUID | None = None,
 ) -> ExtractedPhoto:
     before = _geometry_snapshot(photo)
+    before_crop = _crop_snapshot(photo) if edit_id else None
     box = payload.bounding_box.as_dict()
     if box["x2"] <= box["x1"] or box["y2"] <= box["y1"]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bounding box must have positive area.")
@@ -426,6 +509,7 @@ async def _save_photo_geometry(
     metadata = deepcopy(photo.enhancement_applied or {})
     metadata.pop("review_rejected_detection", None)
     metadata.pop("rejection_is_outline_correction", None)
+    metadata.pop("rejection_detached_ocr", None)
     review_provenance = deepcopy(metadata.get("review_provenance") or {})
     review_provenance.setdefault("original_prediction", before)
     review_provenance.setdefault("prediction_provenance", prediction_provenance)
@@ -482,6 +566,10 @@ async def _save_photo_geometry(
         await _finish_page_edit(session, photo.page_id, settings, principal)
     else:
         await refresh_page_review_status(session, photo.page_id, settings)
+    if edit_id:
+        session.add(AuditLog(entity_type="crop_edit", entity_id=edit_id, action="crop_edit_saved", details={
+            "photo_id": str(photo.id), "before": before_crop, "after": _crop_snapshot(refreshed),
+        }))
     await session.commit()
     return refreshed
 

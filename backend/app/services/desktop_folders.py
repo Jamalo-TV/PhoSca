@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
@@ -15,12 +16,13 @@ from app.config import Settings, get_settings
 from app.database import get_session_factory
 from app.models import Album, Page, PageStatus
 from app.pipeline.image_ops import sha256_file
+from app.services.downloads import EXPORT_IMAGE_FORMATS, encode_export_image, export_encoder
 from app.services.pipeline import process_pages_serialized
 from app.services.uploads import save_validated_page_uploads
 from app.utils.file_security import read_and_validate_upload
 from app.utils.image_formats import SCAN_EXTENSIONS
 
-EXPORT_NAME = re.compile(r"[0-9]{4,12}_p[0-9]{3,}_[0-9]{2,}\.(jpe?g|png)", re.IGNORECASE)
+EXPORT_NAME = re.compile(r"[0-9]{4,12}_p[0-9]{3,}_[0-9]{2,}(?:" + "|".join(map(re.escape, EXPORT_IMAGE_FORMATS)) + ")", re.IGNORECASE)
 PRODUCTION = (Album.tenant_id.is_(None), Album.order_number.is_not(None))
 
 
@@ -39,27 +41,37 @@ def local_folder(value: str | None) -> Path | None:
     raise HTTPException(422, "Der gewählte Ordner ist nicht erreichbar.")
 
 
-def write_photos(folder: Path, files: list[tuple[str, Path]]) -> dict:
+def write_photos(folder: Path, files: list[tuple[str, Path]], *, convert_images: bool = False) -> dict:
     pending = []
-    for name, source in files:
-        target = folder / name
-        if os.path.lexists(target):
-            if target.is_symlink() or not target.is_file() or sha256_file(target) != sha256_file(source):
-                raise HTTPException(409, f"„{name}“ existiert bereits mit anderem Inhalt. Wähle einen anderen Zielordner.")
-        else:
-            pending.append((name, source))
-    if pending:
-        with TemporaryDirectory(prefix=".phosca-", dir=folder) as staging:
-            for name, source in pending:
-                shutil.copyfile(source, Path(staging) / name)
-            for name, _ in pending:
-                try:
-                    if os.name == "nt":
-                        os.rename(Path(staging) / name, folder / name)
-                    else:
-                        os.link(Path(staging) / name, folder / name)
-                except FileExistsError as exc:
-                    raise HTTPException(409, f"„{name}“ wurde während des Exports angelegt. Prüfe den Zielordner.") from exc
+    staging = None
+    with ExitStack() as stack:
+        for name, source in files:
+            target = folder / name
+            exists = os.path.lexists(target)
+            encoder = export_encoder(name, source) if convert_images else None
+            if encoder or not exists:
+                if staging is None:
+                    staging = Path(stack.enter_context(TemporaryDirectory(prefix=".phosca-", dir=folder)))
+                path = staging / name
+                if encoder:
+                    with path.open("wb") as output:
+                        encode_export_image(source, output, encoder)
+                else:
+                    shutil.copyfile(source, path)
+                source = path
+            if exists:
+                if target.is_symlink() or not target.is_file() or sha256_file(target) != sha256_file(source):
+                    raise HTTPException(409, f"„{name}“ existiert bereits mit anderem Inhalt. Wähle einen anderen Zielordner.")
+            else:
+                pending.append((source, target))
+        for source, target in pending:
+            try:
+                if os.name == "nt":
+                    os.rename(source, target)
+                else:
+                    os.link(source, target)
+            except FileExistsError as exc:
+                raise HTTPException(409, f"„{target.name}“ wurde während des Exports angelegt. Prüfe den Zielordner.") from exc
     return {"folder": str(folder), "written": len(pending), "existing": len(files) - len(pending)}
 
 
@@ -103,6 +115,7 @@ class FolderWatch:
         self.warnings: dict[UUID, str] = {}
         self.observed: dict[UUID, dict] = {}
         self.processing: asyncio.Task | None = None
+        self.last_scanned_order: UUID | None = None
 
     async def poll(self, settings: Settings) -> None:
         factory = get_session_factory()
@@ -153,12 +166,17 @@ class FolderWatch:
             completed, self.processing = self.processing, None
             completed.result()
         async with self.settings_lock, factory() as session:
-            page = await session.scalar(select(Page).join(Album).where(
+            query = select(Page).join(Album).where(
                 *PRODUCTION, Album.auto_scan.is_(True), Page.status == PageStatus.uploaded,
-            ).order_by(Page.created_at, Page.id).limit(1))
+            )
+            if self.last_scanned_order is not None:
+                # Continue after the last order and wrap around so large backlogs cannot block other orders.
+                query = query.order_by(Page.album_id <= self.last_scanned_order, Page.album_id)
+            page = await session.scalar(query.order_by(Page.created_at, Page.id).limit(1))
             if page:
                 page.status = PageStatus.queued
                 await session.commit()
+                self.last_scanned_order = page.album_id
                 self.processing = asyncio.create_task(process_pages_serialized([page.id], settings))
 
     async def run(self, stop: asyncio.Event) -> None:

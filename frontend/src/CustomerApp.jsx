@@ -25,7 +25,7 @@ function Login({ onEnter, legacy, initialError }) {
       <form className="ps-form" onSubmit={e => { e.preventDefault(); enter(username); }}>
         <label>Username<input name="username" autoComplete="username" placeholder="Your username" maxLength={64} required value={username}
           onChange={e => setUsername(e.target.value)} /></label>
-        <Notice error>{error}</Notice><button className="ps-btn ps-primary" disabled={busy}>{busy ? <Spin /> : null}Open library<ArrowRight /></button>
+        <Notice error>{error}</Notice><button className="ps-btn ps-primary" disabled={busy}>Open library{busy ? <Spin /> : <ArrowRight />}</button>
       </form>
       {legacy && <button className="ps-legacy" disabled={busy} onClick={() => enter("Local library")}><BookOpen />Open existing local albums<ChevronRight /></button>}
       <p><a className="ps-legacy" href="/enterprise"><ScanLine />Enterprise öffnen<ChevronRight /></a></p>

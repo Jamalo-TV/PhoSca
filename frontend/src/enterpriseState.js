@@ -7,17 +7,28 @@ export function orderCardState(order) {
   return order.review_needed_count ? "check" : order.status;
 }
 
-export function exportState(pages, { working, failed, hasTarget }) {
-  if (working || pages.some(isScanning)) return "working";
-  if (failed || pages.some(page => page.state === "failed")) return "failed";
-  if (pages.some(needsReview)) return "check";
-  if (!hasTarget || pages.some(page => page.state !== "ready") || !pages.some(page => page.photos.length)) return "waiting";
-  return "ready";
+export function exportPhotosByStatus(pages) {
+  const ready = [], review = [], all = [];
+  for (const page of pages) {
+    const group = page.state === "ready" ? ready : needsReview(page) ? review : null;
+    if (!group) continue;
+    for (const photo of page.photos) {
+      if (!photo.image) continue;
+      const item = { id: photo.id, image: photo.image, number: photo.number, pageNumber: page.number, ready: group === ready };
+      group.push(item);
+      all.push(item);
+    }
+  }
+  return { ready, review, all };
 }
 
-const germanDetails = /^(?:Diese Auftragsnummer|Wähle|Der (?:gewählte|lokale|Export)|Die Seite wurde|Korrigiere|Seite \d|Keine Fotos|„)/;
+const germanDetails = /^(?:Diese Auftragsnummer|Wähle|Der (?:gewählte|lokale|Export)|Die Seite wurde|Die Fotoauswahl|Korrigiere|Seite \d|Keine Fotos|„)/;
 
 export function enterpriseError(error) {
+  if (error.message === "protected_region_cut") return "Der Rahmen schneidet einen geschützten Bildbereich. Verschiebe die betroffene Kante.";
+  if (error.status === 422 && /^(?:invalid_(?:warp|image)_quad|(?:non_convex|degenerate|duplicate|invalid|unstable|excessive)_perspective|perspective_(?:corners|quad|reprojection)|image_quad_outside_print|Bounding box)/.test(error.message)) {
+    return "Die vier Ecken bilden keinen gültigen Zuschnitt. Prüfe ihre Reihenfolge und den Abstand zwischen den Ecken.";
+  }
   if (error.message?.includes("multi-frame images")) return "Importiere mehrseitige oder animierte Dateien als einzelne Standbilder.";
   if (error.message?.includes("pixel limit")) return "Das Bild überschreitet die zulässige Auflösung.";
   if (error.message?.startsWith("Invalid image upload:") || error.message?.includes("MIME type")) return "Die Bilddatei ist beschädigt oder ihr Format wird nicht unterstützt.";

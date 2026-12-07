@@ -1,8 +1,10 @@
 import json
 import struct
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
+from zipfile import ZipFile
 
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
@@ -48,6 +50,7 @@ async def test_desktop_folder_settings_and_direct_export(client, tmp_path):
     from app.database import get_session_factory
     from app.desktop import create_desktop_app
     from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+    from app.services.desktop_folders import scan_files
 
     incoming, destination = tmp_path / "incoming", tmp_path / "delivery"
     incoming.mkdir()
@@ -95,6 +98,93 @@ async def test_desktop_folder_settings_and_direct_export(client, tmp_path):
         collision.write_bytes(original)
         assert (await local.post(f"{url}/export")).status_code == 409
         assert collision.read_bytes() == original
+
+        async with get_session_factory()() as db:
+            page = await db.get(Page, page_id)
+            page.original_filename = "scan.WEBP"
+            await db.commit()
+
+        for choice, suffix, encoder in [("original", "WEBP", "WEBP"), ("png", "png", "PNG"), ("tiff", "tiff", "TIFF")]:
+            result = await local.post(f"{url}/export", params={"format": choice})
+            assert result.status_code == 200, result.text
+            export = destination / f"0247_p001_01.{suffix}"
+            with Image.open(export) as image:
+                assert image.format == encoder and image.size == (70, 120)
+            assert (await local.post(f"{url}/export", params={"format": choice})).json()["existing"] == 1
+            archive = await client.get(f"/api/v1/library/{order_id}/export", params={"format": choice})
+            with ZipFile(BytesIO(archive.content)) as saved:
+                assert saved.namelist() == [export.name]
+                assert saved.read(export.name) == export.read_bytes()
+
+        assert set(scan_files(incoming)) == {incoming / "scan.jpg"}
+        assert scan_files(destination) == {}
+
+
+async def test_export_scopes_work_while_other_pages_are_pending(client, tmp_path):
+    from app.database import get_session_factory
+    from app.desktop import create_desktop_app
+    from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
+
+    async with AsyncClient(transport=ASGITransport(app=create_desktop_app()), base_url="https://phosca.invalid") as local:
+        order = await local.post("/api/v1/desktop/orders", json={
+            "name": "Partial export", "order_number": "482", "output_directory": str(tmp_path),
+        })
+        order_id = order.json()["id"]
+        files = [("files", (f"source-{index}.jpg", jpeg(color), "image/jpeg"))
+                 for index, color in enumerate(("red", "blue", "yellow"))]
+        uploaded = await client.post(f"/api/v1/albums/{order_id}/pages/upload?analyze=false", files=files)
+        async with get_session_factory()() as db:
+            created_at = datetime.now(timezone.utc)
+            states = [PageStatus.completed, PageStatus.review_needed, PageStatus.processing]
+            for index, (upload, state) in enumerate(zip(uploaded.json()["pages"], states, strict=True)):
+                page = await db.get(Page, UUID(upload["page_id"]))
+                page.status = state
+                page.created_at = created_at + timedelta(seconds=index)
+                db.add(ExtractedPhoto(page_id=page.id, album_id=page.album_id, storage_path=page.storage_path,
+                                      bounding_box={}, created_at=created_at,
+                                      status=PhotoStatus.review_needed if state == PageStatus.review_needed else PhotoStatus.completed))
+                if state == PageStatus.review_needed:
+                    db.add(ExtractedPhoto(page_id=page.id, album_id=page.album_id, storage_path="",
+                                          bounding_box={}, created_at=created_at + timedelta(seconds=1),
+                                          status=PhotoStatus.review_needed))
+            await db.commit()
+
+        base = f"/api/v1/library/{order_id}"
+        desktop_url = f"/api/v1/desktop/orders/{order_id}/export"
+        assert (await client.get(base + "/export")).status_code == 409
+        ready, review = "0482_p001_01.jpg", "0482_p002_01.jpg"
+        for scope, names, written in [("ready", [ready], 1), ("review", [review], 1), ("all", [ready, review], 0)]:
+            response = await client.get(base + "/export", params={"scope": scope, "format": "jpg"})
+            assert response.status_code == 200, response.text
+            with ZipFile(BytesIO(response.content)) as archive:
+                assert archive.namelist() == names
+                exported = await local.post(desktop_url, params={"scope": scope, "format": "jpg"})
+                assert exported.json() == {"folder": str(tmp_path), "written": written, "existing": len(names) - written}
+                assert all((tmp_path / name).read_bytes() == archive.read(name) for name in names)
+
+        assert {file.name for file in tmp_path.glob("*.jpg")} == {ready, review}
+        pages = (await client.get(base)).json()["pages"]
+        assert [page["state"] for page in pages] == ["ready", "check", "processing"]
+
+        chosen = pages[1]["photos"][0]["id"]
+        selected_name = "0482_p002_01.png"
+        selected_params = {"scope": "selected", "format": "png"}
+        response = await client.post(base + "/export", params=selected_params, data={"photo_ids": [chosen]})
+        assert response.status_code == 200, response.text
+        exported = await local.post(desktop_url, params=selected_params, data={"photo_ids": [chosen, chosen]})
+        assert exported.json() == {"folder": str(tmp_path), "written": 1, "existing": 0}
+        assert {file.name for file in tmp_path.glob("*.png")} == {selected_name}
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert archive.namelist() == [selected_name]
+            assert (tmp_path / selected_name).read_bytes() == archive.read(selected_name)
+
+        for missing in (pages[2]["photos"][0]["id"], str(uuid4())):
+            data = {"photo_ids": [pages[0]["photos"][0]["id"], missing]}
+            assert (await local.post(desktop_url, params=selected_params, data=data)).status_code == 409
+            assert (await client.post(base + "/export", params=selected_params, data=data)).status_code == 409
+        assert {file.name for file in tmp_path.glob("*.png")} == {selected_name}
+        assert (await local.post(desktop_url, params=selected_params)).status_code == 422
+        assert (await client.get(base + "/export", params=selected_params)).status_code == 422
 
 
 async def test_folder_watch_waits_for_stable_inputs_and_honors_mode(client, tmp_path, monkeypatch):
@@ -148,3 +238,38 @@ async def test_folder_watch_waits_for_stable_inputs_and_honors_mode(client, tmp_
     await monitor.processing
     assert batches == [[UUID(pages[0]["id"])]]
     assert len((await client.get(order_url)).json()["pages"]) == 1
+
+
+async def test_automatic_scans_share_the_scanner_between_orders(client, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.config import get_settings
+    from app.database import get_session_factory
+    from app.models import Album, Page
+    from app.services import desktop_folders
+
+    oldest, next_order, wrapped = UUID(int=2), UUID(int=3), UUID(int=1)
+    order_ids = [oldest, oldest, next_order, wrapped]
+    async with get_session_factory()() as db:
+        db.add_all(Album(id=order_id, name=f"Order {number}", order_number=str(number), auto_scan=True)
+                   for number, order_id in enumerate((oldest, next_order, wrapped), 1))
+        pages = [
+            Page(album_id=order_id, original_filename=f"{number}.jpg", storage_path=f"{number}.jpg",
+                 file_hash_sha256=f"{number:064x}", created_at=datetime(2026, 1, number, tzinfo=timezone.utc))
+            for number, order_id in enumerate(order_ids, 1)
+        ]
+        db.add_all(pages)
+        await db.commit()
+
+    scanned = []
+
+    async def process(page_ids, _settings):
+        scanned.extend(page_ids)
+
+    monkeypatch.setattr(desktop_folders, "process_pages_serialized", process)
+    monitor = desktop_folders.FolderWatch()
+    for _ in pages:
+        await monitor.poll(get_settings())
+        await monitor.processing
+
+    assert scanned == [pages[index].id for index in (0, 2, 3, 1)]

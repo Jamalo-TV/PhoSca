@@ -1,6 +1,6 @@
 from io import BytesIO
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 import pytest
@@ -14,7 +14,6 @@ def jpg(color, size=(70, 120)):
 
 
 def test_shared_form_printing_can_be_confirmed_without_adjusting_corners(tmp_path):
-    from uuid import uuid4
     from app.config import Settings
     from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
     from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
@@ -222,8 +221,75 @@ async def test_edit_only_reopens_changed_crops_on_an_approved_page(client, legac
     assert (await client.post(confirm, json={"revision": changed["revision"]})).status_code == 409
 
 
+async def test_crop_history_restores_saved_images_and_detached_text(client, monkeypatch):
+    from app.config import get_settings
+    from app.database import get_session_factory
+    from app.models import ExtractedPhoto, OCRResult, Page, PageStatus, PhotoStatus
+
+    monkeypatch.setenv("ENABLE_PRECISE_PHOTO_CROPS", "false")
+    get_settings.cache_clear()
+    album = (await client.post("/api/v1/albums", json={"name": "Crop history", "order_number": "4310"})).json()["id"]
+    upload = await client.post(f"/api/v1/albums/{album}/pages/upload?analyze=false",
+                               files={"files": ("page.jpg", jpg("green", (300, 400)), "image/jpeg")})
+    page_id = UUID(upload.json()["pages"][0]["page_id"])
+    photo_id, text_id = uuid4(), uuid4()
+    box = {"x1": .1, "y1": .1, "x2": .85, "y2": .9}
+    old_image = jpg("blue")
+    async with get_session_factory()() as db:
+        page = await db.get(Page, page_id)
+        page.status = PageStatus.completed
+        page.processing_metadata = {"steps": {"protected_regions": {"regions": [{
+            "type": "face", "source": "opencv_haarcascade_frontalface_default",
+            "box": {"x1": .12, "y1": .37, "x2": .31, "y2": .56},
+        }]}}}
+        path = Path(page.storage_path).with_name("original-crop.jpg")
+        path.write_bytes(old_image)
+        db.add(ExtractedPhoto(id=photo_id, page_id=page.id, album_id=page.album_id, storage_path=str(path),
+                              bounding_box=box, status=PhotoStatus.completed))
+        await db.flush()
+        db.add(OCRResult(id=text_id, page_id=page.id, photo_id=photo_id, text_content="Original caption", ocr_engine="fixture"))
+        await db.commit()
+
+    photo_url = f"/api/v1/photos/{photo_id}"
+    collection = f"/api/v1/library/{album}"
+
+    async def active_photos():
+        return (await client.get(collection)).json()["pages"][0]["photos"]
+
+    original = (await active_photos())[0]
+    edit_id = uuid4()
+    edit_url = f"{photo_url}/crop-edits/{edit_id}"
+    updated = await client.patch(f"{photo_url}/bounding-box?edit_id={edit_id}", json={"bounding_box": {**box, "x1": .2}})
+    assert updated.status_code == 200, updated.text
+    protection = updated.json()["enhancement_applied"]["correction"]["protected_regions"]
+    assert protection["review_untrimmed"] and not protection["passed"]
+    edited = (await active_photos())[0]
+    page_view = (await client.get(collection)).json()["pages"][0]
+    assert page_view["state"] == "check" and "angeschnittene Gesichter" in page_view["reason"]
+    assert edited["box"] != original["box"]
+    edited_image = (await client.get(edited["image"])).content
+    assert edited_image != old_image
+
+    assert (await client.delete(f"{photo_url}?incorrect_outline=true")).status_code == 204
+    assert await active_photos() == []
+    assert (await client.put(edit_url + "/undo")).status_code == 409
+    assert (await client.post(photo_url + "/restore-detection")).status_code == 204
+    restored = (await active_photos())[0]
+    assert restored["id"] == str(photo_id) and restored["number"] == original["number"]
+    assert (await client.get(restored["image"])).content == edited_image
+    async with get_session_factory()() as db:
+        assert (await db.get(OCRResult, text_id)).photo_id == photo_id
+
+    for direction, expected, pixels in [("undo", original, old_image), ("redo", edited, edited_image)]:
+        for _ in range(2):
+            response = await client.put(f"{edit_url}/{direction}")
+            assert response.status_code == 204, response.text
+        restored = (await active_photos())[0]
+        assert restored["box"] == expected["box"] and restored["corners"] == expected["corners"]
+        assert (await client.get(restored["image"])).content == pixels
+
+
 def test_changed_file_on_an_otherwise_ready_page_requires_new_approval(tmp_path):
-    from uuid import uuid4
     from app.config import Settings
     from app.models import ExtractedPhoto, Page, PageStatus, PhotoStatus
     from app.services.library import checked_photo_signatures, page_review

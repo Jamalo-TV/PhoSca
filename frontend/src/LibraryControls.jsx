@@ -14,7 +14,7 @@ export function Notice({ children, error = false }) {
 }
 
 export function Spin({ size = 18 }) {
-  return <span className="ps-busy-mark" aria-hidden="true"><Aperture size={size} /><span className="ps-loader-sweep"><Aperture size={size} /></span></span>;
+  return <Aperture size={size} className="ps-spin" aria-hidden="true" />;
 }
 
 export const countLabel = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;

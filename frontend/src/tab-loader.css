@@ -20,23 +20,5 @@
 @media (prefers-reduced-motion: reduce) {
   .ps-opening-mark img { animation: none; mask: none; }
 }
-.ps-busy-mark { display: inline-grid; position: relative; flex: none; }
-.ps-loader-sweep {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  color: #57b87e;
-  mask-image: linear-gradient(105deg, transparent 32%, black 45% 55%, transparent 68%);
-  mask-size: 320% 100%;
-  mask-repeat: no-repeat;
-  animation: ps-logo-sweep 1.8s ease-in-out infinite;
-}
-@keyframes ps-logo-sweep {
-  from { mask-position: 100% 0; }
-  85%, to { mask-position: 0% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ps-loader-sweep { display: none; }
-}
 
 

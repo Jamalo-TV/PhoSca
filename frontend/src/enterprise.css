@@ -60,6 +60,8 @@
 .pp-app .pp-form > h2 { padding-bottom: 12px; border-bottom: 1px solid var(--line); font: 600 18px/1.35 Poppins, sans-serif; letter-spacing: 0; }
 .pp-app .pp-form label { font-size: 13px; font-weight: 500; }
 .pp-form-actions { justify-content: flex-end; }
+.pp-export-fields { display: flex; flex-wrap: wrap; gap: 12px 16px; }
+.pp-export-fields label { max-width: 100%; }
 .pp-order-fields { display: grid; grid-template-columns: minmax(9rem, .55fr) minmax(0, 1.45fr); gap: 16px; }
 .pp-folders { display: grid; gap: 16px; min-width: 0; padding: 0; margin: 0; border: 0; }
 .pp-folder-fields { display: grid; gap: 12px; }
@@ -159,6 +161,11 @@
 .pp-grid { display: grid; align-content: start; gap: 10px; padding: 14px; }
 .pp-page-grid { grid-template-columns: repeat(auto-fill, minmax(97px, 1fr)); }
 .pp-photo-grid { grid-template-columns: repeat(auto-fill, minmax(119px, 1fr)); }
+.pp-export-selection { justify-content: space-between; }
+.pp-export-grid { max-height: min(48vh, 400px); overflow: auto; padding: 8px 4px 4px; }
+.pp-export-grid .pp-tile { position: relative; cursor: pointer; }
+.pp-export-grid .pp-tile:has(:checked) { border-color: var(--forest); background: var(--leaf); }
+.pp-export-grid .pp-tile input { position: absolute; z-index: 1; top: 12px; right: 12px; width: 19px; height: 19px; margin: 0; cursor: inherit; }
 .pp-tile {
   display: flex; flex-direction: column; align-items: start; width: 100%; height: 100%; gap: 3px; padding: 6px 7px 8px; text-align: left;
   color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
@@ -208,14 +215,13 @@
 .pp-pane .ps-check-tools p { flex-basis: 100%; }
 .pp-pane .ps-check-tools .ps-btn { padding-inline: 10px; }
 .pp-pane .ps-check-tools .ps-link { padding-inline: 5px; }
-.pp-editor-action { display: flex; justify-content: flex-end; padding: 0 14px 12px; }
+.pp-editor-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px 12px; }
+.pp-editor-action > .ps-primary { margin-left: auto; }
 .pp-pane > .ps-notice { margin: 8px 14px; }
 .pp-app .pp-export-button.is-ready { color: #fffefa; background: var(--forest); border-color: var(--forest); }
 .pp-app .pp-export-button.is-ready:hover:not(:disabled) { background: #133426; }
 .pp-app .pp-export-button.is-check { color: #573706; background: #f9db92; border-color: #b88022; }
 .pp-app .pp-export-button.is-check:hover:not(:disabled) { background: #f5cd70; }
-.pp-app .pp-export-button.is-failed { color: #fffefa; background: #943d32; border-color: #943d32; }
-.pp-app .pp-export-button.is-failed:hover:not(:disabled) { background: #762d24; }
 .pp-app .pp-export-button.is-waiting, .pp-app .pp-export-button.is-working { color: #444d49; background: #e1e4e1; border-color: #b8c0bb; opacity: 1; }
 @media (max-width: 900px) {
   .pp-order-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }

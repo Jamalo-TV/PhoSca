@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, Form, HTTPException
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,8 @@ from app.routers.albums import create_album_record
 from app.schemas import AlbumCreate, AlbumRead
 from app.schemas.common import StrictSchema
 from app.services.desktop_folders import PRODUCTION, FolderWatch, local_folder, recover_interrupted_scans, write_photos
-from app.services.library import production_files
+from app.services.downloads import ExportFormat
+from app.services.library import ExportScope, production_files
 
 
 class Folders(StrictSchema):
@@ -91,15 +92,17 @@ def create_desktop_app():
 
     @app.post("/api/v1/desktop/orders/{order_id}/export")
     async def export(order: Album = Depends(production_order), session: AsyncSession = Depends(get_async_session),
-                     settings: Settings = Depends(get_settings)):
+                     settings: Settings = Depends(get_settings), format: ExportFormat | None = None,
+                     scope: ExportScope | None = None, photo_ids: list[UUID] | None = Form(None)):
         folder = local_folder(order.output_directory or order.directory_path)
         if folder is None:
             raise HTTPException(422, "Wähle einen Eingangs- oder Zielordner für den Export.")
         async with watcher.export_lock:
-            files = await production_files(session, order, settings)
+            files = await production_files(session, order, settings, format, scope=scope,
+                                           photo_ids=set(photo_ids) if photo_ids is not None else None)
             try:
-                return await asyncio.to_thread(write_photos, folder, files)
-            except OSError as exc:
-                raise HTTPException(409, "Der Export wurde unterbrochen. Prüfe den Zielordner und starte den Export erneut.") from exc
+                return await asyncio.to_thread(write_photos, folder, files, convert_images=format is not None)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(409, "Der Export wurde unterbrochen. Prüfe den Zielordner oder wähle ein anderes Dateiformat.") from exc
 
     return app

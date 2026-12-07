@@ -5,6 +5,7 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 import cv2
@@ -25,6 +26,9 @@ from app.pipeline.print_edges import PRINT_EDGE_CONFIRMATION_REQUIRED
 from app.pipeline.segmentation_filter import MATCHING_FORM_PRINT
 from app.pipeline.source_footprint import jpeg_digest, matches_source_footprint
 from app.pipeline.variants import photo_image_url, released_variant_from_photo, variant_path_from_photo
+from app.services.downloads import EXPORT_IMAGE_FORMATS, ExportFormat
+
+ExportScope = Literal["ready", "all", "review", "selected"]
 
 
 # These flags describe an optional enhancement or tighter border. The released
@@ -445,6 +449,10 @@ def page_review(page: Page, photos: list[ExtractedPhoto], settings: Settings, *,
         elif approved_crops is not None and not checked:
             reason = ("Die Fotos auf dieser Seite haben sich seit der Freigabe geändert. Prüfe die aktuelle Auswahl."
                       if german else "The photos on this page have changed since approval. Check the current selection.")
+        elif any(item["needs_check"] and ((photo.enhancement_applied or {}).get("correction") or {})
+                 .get("protected_regions", {}).get("review_untrimmed") for photo, item in zip(photos, items)):
+            reason = ("Prüfe den Zuschnitt auf angeschnittene Gesichter."
+                      if german else "Check the crop for faces cut off at the edges.")
         elif any(item["needs_check"] for item in items):
             reason = ("Prüfe, ob die markierten Rahmen genau an den Fotokanten liegen."
                       if german else "Take a look at the outlines. Do they follow the edges of your photos?")
@@ -501,18 +509,47 @@ async def album_contents(session: AsyncSession, album_id: UUID, *, include_rejec
     return pages, by_page
 
 
-async def production_files(session: AsyncSession, album: Album, settings: Settings) -> list[tuple[str, Path]]:
+async def production_files(
+    session: AsyncSession, album: Album, settings: Settings, export_format: ExportFormat | None = None,
+    *, scope: ExportScope | None = None, photo_ids: set[UUID] | None = None,
+) -> list[tuple[str, Path]]:
+    if scope == "selected" and not photo_ids:
+        raise HTTPException(422, "Wähle mindestens ein Foto für den Export aus.")
+    if scope != "selected" and photo_ids is not None:
+        raise HTTPException(422, "Wähle den Einzelexport für markierte Fotos.")
     pages, photos = await album_contents(session, album.id, include_rejected=True)
     files = []
     for page_number, page in enumerate(pages, 1):
-        result, detections = describe_production_page(page, photos[page.id], settings)
-        if result["state"] != "ready":
+        if scope is not None and page.status not in {PageStatus.completed, PageStatus.review_needed, PageStatus.failed}:
+            continue
+        page_photos = photos[page.id]
+        if photo_ids is not None and not any(photo.id in photo_ids for photo in page_photos):
+            continue
+        result, detections = describe_production_page(page, page_photos, settings)
+        ready = result["state"] == "ready"
+        if scope is None and not ready:
             raise HTTPException(409, f"Seite {page_number} muss vor dem Export geklärt werden.")
-        for photo_number, photo in detections:
+        if (scope == "ready" and not ready) or (scope == "review" and ready):
+            continue
+        for (photo_number, photo), item in zip(detections, result["photos"], strict=True):
+            if photo_ids is not None and photo.id not in photo_ids:
+                continue
+            if scope is not None and not item["image"]:
+                continue
             path = customer_files(photo).primary
             if path is None:
+                if scope is not None:
+                    continue
                 raise HTTPException(409, f"Seite {page_number} enthält eine fehlende Fotodatei.")
-            files.append((f"{album.order_number}_p{page_number:03d}_{photo_number:02d}{path.suffix}", path))
+            suffix = path.suffix
+            if export_format == "original":
+                extension = Path(page.original_filename).suffix
+                suffix = extension if extension.lower() in EXPORT_IMAGE_FORMATS else ".jpg"
+            elif export_format:
+                suffix = f".{export_format}"
+            files.append((f"{album.order_number}_p{page_number:03d}_{photo_number:02d}{suffix}", path))
+    if photo_ids is not None and len(files) != len(photo_ids):
+        raise HTTPException(409, "Die Fotoauswahl hat sich geändert. Prüfe die markierten Fotos und versuche es erneut.")
     if not files:
-        raise HTTPException(404, "Keine Fotos zum Exportieren vorhanden.")
+        raise HTTPException(404, "Keine Fotos für diese Auswahl vorhanden." if scope else "Keine Fotos zum Exportieren vorhanden.")
     return files

@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exportState, needsReview, orderCardState } from "../src/enterpriseState.js";
+import { exportPhotosByStatus, needsReview, orderCardState } from "../src/enterpriseState.js";
 
 const page = (state, photos = []) => ({ state, photos });
 
-test("the export button reflects processing, failure, required review and readiness", () => {
-  const state = (pages, options) => exportState(pages, { hasTarget: true, ...options });
-  assert.equal(state([page("processing"), page("check"), page("failed")]), "working");
-  assert.equal(state([page("failed"), page("check")]), "failed");
-  assert.equal(state([page("check"), page("ready", [{}])]), "check");
-  assert.equal(state([page("uploaded")]), "waiting");
-  assert.equal(state([page("ready", [{}])], { hasTarget: false }), "waiting");
-  assert.equal(state([page("ready", [{}])]), "ready");
-  assert.equal(state([page("ready", [{}])], { working: true, failed: true }), "working");
-  assert.equal(state([page("ready", [{}])], { failed: true }), "failed");
+test("the export gallery keeps available crops in page order and skips missing or processing crops", () => {
+  const saved = id => ({ id, image: `/crop-${id}.jpg`, number: 1 });
+  const missing = { image: null };
+  const pages = [page("check", [saved("review"), missing]), page("ready", [saved("ready")]), page("failed", [saved("failed")]),
+    page("queued", [saved("queued")]), page("processing", [saved("processing")]), page("uploaded", [saved("uploaded")])]
+    .map((item, index) => ({ ...item, number: index + 1 }));
+  const groups = exportPhotosByStatus(pages);
+  assert.deepEqual(groups.all.map(photo => [photo.id, photo.pageNumber, photo.ready]),
+    [["review", 1, false], ["ready", 2, true], ["failed", 3, false]]);
+  assert.deepEqual(groups.ready.map(photo => photo.id), ["ready"]);
+  assert.deepEqual(groups.review.map(photo => photo.id), ["review", "failed"]);
 });
 
 test("the targeted review queue includes uncertain and failed pages in page order", () => {
