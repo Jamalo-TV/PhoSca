@@ -50,7 +50,6 @@ from app.pipeline.crop_validation import (
 from app.pipeline.decisions import ReviewReason, component_review_reasons, confidence_components, is_reviewed_non_print
 from app.pipeline.dedup import compute_phash, hamming_distance
 from app.pipeline.degradation import analyze_degradation
-from app.pipeline.dl_enhancement import dl_enhance_photo
 from app.pipeline.enhancement import conservative_enhance_photo, prepare_for_cutout
 from app.pipeline.exif import write_caption_exif
 from app.pipeline.geometry import normalized_vertices_to_pixels
@@ -784,8 +783,6 @@ async def enhancement_task_logic(
     run = await get_or_create_run(session, page, settings)
     stage = await start_stage(session, run, "enhancement", input_path=source_path)
 
-    from app.pipeline.diffusion_restoration import premium_enhance_photo
-
     source_img = await asyncio.to_thread(load_image, source_path)
     degradation_report = await asyncio.to_thread(analyze_degradation, source_img)
     effective_preset = degradation_report.recommended_preset if preset in {None, "", "auto"} else preset
@@ -859,6 +856,8 @@ async def enhancement_task_logic(
             }
             ENHANCEMENT_ROUTES.labels(route="restoration_registration_failed").inc()
         else:
+            from app.pipeline.dl_enhancement import dl_enhance_photo
+
             restoration, restoration_metadata = await asyncio.to_thread(
                 dl_enhance_photo,
                 source_img,
@@ -892,6 +891,8 @@ async def enhancement_task_logic(
     premium_path = None
     premium_metadata: dict = {"method": "disabled", "reason": "premium_enhancement_feature_flag_disabled", "models": []}
     if settings.enable_premium_enhancement:
+        from app.pipeline.diffusion_restoration import premium_enhance_photo
+
         premium, premium_metadata = await asyncio.to_thread(
             premium_enhance_photo,
             source_img,

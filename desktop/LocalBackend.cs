@@ -35,7 +35,7 @@ internal sealed class LocalBackend : IDisposable
         var venv = Path.Combine(root, ".venv", "Scripts", "python.exe");
         if (string.IsNullOrEmpty(python))
             python = File.Exists(bundledPython) ? bundledPython : File.Exists(venv) ? venv : "python.exe";
-        var options = python == bundledPython ? "-I -u " : "-u ";
+        var options = python == bundledPython ? "-I -X utf8 -u " : "-u ";
         log = Path.Combine(data, "phosca.log");
         var info = new ProcessStartInfo(python, options + "\"" + Path.Combine(root, "desktop", "run_backend.py")
             + "\" --data \"" + Path.GetFullPath(data).TrimEnd(Path.DirectorySeparatorChar) + "\"") {
