@@ -140,15 +140,16 @@ def test_crop_calibration_requires_original_bytes_and_decoded_dimensions(tmp_pat
     assert load_crop_source(path, "1" * 64, artifact)[1] is None
 
     record.update(width=80, height=100)
-    artifact.write_text(json.dumps({"schema_version": 1, "captures": {digest: record}}, indent=2), encoding="utf-8")
-    assert load_crop_source(path, digest, artifact)[1] is None
-    record["camera_matrix"][0][0] = "100"
-    artifact.write_text(json.dumps({"schema_version": 1, "captures": {digest: record}}), encoding="utf-8")
-    assert load_crop_source(path, digest, artifact)[1] is None
+    wrong_size = tmp_path / "wrong-size.json"
+    wrong_size.write_text(json.dumps({"schema_version": 1, "captures": {digest: record}}), encoding="utf-8")
+    assert load_crop_source(path, digest, wrong_size)[1] is None
 
     record.update(width=100, height=80)
-    record["camera_matrix"][0][0] = 100
-    artifact.write_text(json.dumps({"schema_version": 1, "captures": {digest: record}}) + "\n", encoding="utf-8")
+    record["camera_matrix"][0][0] = "100"
+    wrong_matrix = tmp_path / "wrong-matrix.json"
+    wrong_matrix.write_text(json.dumps({"schema_version": 1, "captures": {digest: record}}), encoding="utf-8")
+    assert load_crop_source(path, digest, wrong_matrix)[1] is None
+
     photo.save(path)
     with pytest.raises(ValueError, match="source hash"):
         load_crop_source(path, digest, artifact)
