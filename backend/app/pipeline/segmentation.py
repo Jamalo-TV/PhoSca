@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from app.config import Settings
+from app.pipeline.album_view import reconcile_album_view, tilted_leaf
 from app.pipeline.album_windows import ALBUM_WINDOW_OCCLUDED, ALBUM_WINDOW_SOURCE, ALBUM_WINDOW_STOCK_UNCERTAIN, album_window_leaves
 from app.pipeline.edge_ownership import PageSubstrateModel, estimate_page_substrate, sample_lab_float32
 from app.pipeline.geometry import (
@@ -3228,6 +3229,8 @@ def _registered_print_masks(image: np.ndarray, settings: Settings, name: str) ->
 
 def _corroborated_transformer_quads(image: np.ndarray, seeds: list[np.ndarray], peers: list[np.ndarray]) -> list[np.ndarray]:
     """Keep the primary count and change a unique outline only when the paper edges support it."""
+    from app.pipeline.rf_detr import _overlap
+
     if not seeds or not peers:
         return seeds
     scale = np.float32([max(1, image.shape[1] - 1), max(1, image.shape[0] - 1)])
@@ -3246,11 +3249,20 @@ def _corroborated_transformer_quads(image: np.ndarray, seeds: list[np.ndarray], 
         strength = edges.mean(axis=1) + edges.min(axis=1)
         best = int(np.argmax(strength))
         if strength[best] > strength[0] + .12:
-            selected[i] = choices[best]
+            # A high-contrast diagonal inside the next print can outscore a
+            # low-contrast seam. Do not introduce overlap between separate prints.
+            candidate = choices[best]
+            if any(j != i and _overlap(candidate, other, containment=True) > .05
+                   and _overlap(seed, other, containment=True) <= .05 for j, other in enumerate(selected)):
+                continue
+            selected[i] = candidate
     return selected
 
 
-def _recover_dense_outlines(image, selected, base_detections, fitted, peers, settings):
+def _recover_dense_outlines(
+    image: np.ndarray, selected: list[SegmentationDetection], base_detections: list[SegmentationDetection],
+    fitted: list[np.ndarray], peers: list[np.ndarray], settings: Settings,
+) -> list[SegmentationDetection]:
     """Retain independently bounded prints dropped when switching to the page detector."""
     from app.pipeline.rf_detr import _overlap
 
@@ -3291,7 +3303,9 @@ def _review_layout(detection: SegmentationDetection) -> SegmentationDetection:
                    review_reasons=list(dict.fromkeys([*detection.review_reasons, PRINT_LAYOUT_DISAGREEMENT])))
 
 
-def _enclosing_peer(image, outlines, detections, settings):
+def _enclosing_peer(
+    image: np.ndarray, outlines: list, detections: list[SegmentationDetection], settings: Settings,
+) -> SegmentationDetection | None:
     """A pale region may disappear from the motif mask. Preserve the larger verified print."""
     from app.pipeline.rf_detr import _overlap
     from app.pipeline.source_footprint import localized_paper_backing
@@ -3318,6 +3332,38 @@ def _enclosing_peer(image, outlines, detections, settings):
         return None
     return _make_detection(box={}, points=quad, confidence=score, image_width=w, image_height=h,
                            settings=settings, source="rf_detr_mask", detector_source="rf_detr_onnx")
+
+
+def _check_album_view(image: np.ndarray, predictions: list, route: dict, settings: Settings) -> tuple[list, bool]:
+    """Retry a skewed page with the same registered detector pair, in page coordinates."""
+    camera = route.get("page_view_detector") or route["name"]
+    archival = route.get("outline_detector") or route["name"]
+    if camera == archival or len(predictions) > 24:
+        return predictions, False
+    receipt = {}
+
+    def detect(view):
+        first, receipt["color"] = _registered_print_masks(view, settings, camera)
+        second, receipt["monochrome"] = _registered_print_masks(view, settings, archival)
+        if receipt["color"]["external_data_sha256"] == receipt["monochrome"]["external_data_sha256"]:
+            raise ValueError("Page verification requires two distinct detectors")
+        return first, second
+
+    def support(quad):
+        return float(np.mean(_source_side_support(image, quad, 10., compare_exterior=True)))
+
+    try:
+        leaf = tilted_leaf(image)
+        if leaf is None or min(_source_side_support(image, leaf, 10., compare_exterior=True)) < .60:
+            return predictions, False
+        revised, conflict = reconcile_album_view(image, leaf, predictions, detect, support)
+        if receipt:
+            route["rectified_view"] = dict(receipt, replaced=revised is not predictions, conflict=conflict)
+        return revised, conflict
+    except Exception as exc:
+        # Never discard the original view when an optional inference fails.
+        route["rectified_view"] = {"error": str(exc) or type(exc).__name__}
+        return predictions, True
 
 
 def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, settings: Settings) -> SegmentationResult:
@@ -3370,6 +3416,9 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                         )
             except Exception as exc:
                 route["outline_inference"] = {"error": str(exc) or type(exc).__name__}
+        conflict = False
+        if reference_detection is None:
+            predictions, conflict = _check_album_view(image, predictions, route, settings)
         height, width = image.shape[:2]
         route["inference_time_ms"] = round((perf_counter() - started) * 1000, 2)
         metadata["model_time_ms"] = round((metadata.get("model_time_ms") or 0) + route["inference_time_ms"], 2)
@@ -3395,6 +3444,8 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                         and not paper_and_edge_rejection_reasons(image, [peer.mask["polygon"]], source_image=image)):
                     route.update(proposals=0, selected=1, enclosing_peer=True)
                     return SegmentationResult([_review_layout(peer)], {**metadata, "model": "album_transformer_ensemble_onnx"})
+            if conflict:
+                fallback = [_review_layout(d) for d in fallback]
             route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
             metadata["model"] = "album_transformer_ensemble_onnx"
             return SegmentationResult(fallback, metadata)
@@ -3458,6 +3509,8 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                 mask["transformer_ownership_conflict"] = True
                 d = replace(d, review_reasons=list(dict.fromkeys([*d.review_reasons, "PRINT_POSSIBLY_OCCLUDED"])))
             selected.append(replace(d, mask=mask))
+        if conflict:
+            selected = [_review_layout(d) for d in selected]
         initial_count = len(selected)
         if metadata.get("dense_tile_inference") and 4 <= initial_count < len(old):
             missing = _recover_dense_outlines(image, selected, old, base, peers, settings)

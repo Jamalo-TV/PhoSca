@@ -166,7 +166,7 @@ def _supported_source_crop(
     full = (correction.get("crop_modes") or {}).get("full_print") or {}
     mask = photo.segmentation_mask or {}
     variant = released_variant_from_photo(photo)
-    if (not photo.geometry_valid or photo.status == PhotoStatus.failed
+    if (not photo.geometry_valid or photo.status == PhotoStatus.failed or mask.get("layout_disagreement")
             or photo.segmentation_confidence is None or photo.segmentation_confidence < settings.yolo_confidence_threshold
             or mask.get("source") not in {"yolo_seg_mask", "rf_detr_mask", "chromatic_mount_boundary"}
             or (mask.get("source") == "rf_detr_mask" and not transformer_verified)

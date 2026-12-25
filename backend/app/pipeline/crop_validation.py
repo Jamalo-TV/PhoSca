@@ -85,7 +85,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         "mirrored_inference": 1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None,
         "layout_inference": layout,
         "transformer_inference": transformer,
-        "layout_recovery": 1 if transformer else None,
+        "layout_recovery": 2 if transformer else None,
         "local_paper_rejection": 2 if settings.enable_classical_segmentation_fallback else None,
         "blank_ruled_form_rejection": 2 if settings.enable_precise_photo_crops else None,
         "concentric_mount_resolution": (
@@ -147,6 +147,8 @@ def segmentation_inference_error(segmentation: dict) -> str | None:
             return f"{stage}: {result['error']}"
         if stage == "transformer_inference" and "error" in (result.get("outline_inference") or {}):
             return f"transformer outline inference: {result['outline_inference']['error']}"
+        if stage == "transformer_inference" and "error" in (result.get("rectified_view") or {}):
+            return f"rectified page inference: {result['rectified_view']['error']}"
         if stage == "transformer_inference" and "error" in (result.get("page_view_inference") or {}):
             return f"transformer page-view inference: {result['page_view_inference']['error']}"
     return None
@@ -181,6 +183,17 @@ def transformer_run_matches(profile: dict, segmentation: dict, base_hash: str | 
         return route is None
     if not isinstance(route, dict) or route.get("error") or not is_sha256(base_hash) or route.get("base_sha256") != base_hash:
         return False
+    if "rectified_view" in route:
+        view = route["rectified_view"]
+        if (not isinstance(view, dict) or view.get("error") or profile.get("layout_recovery") != 2
+                or type(view.get("replaced")) is not bool or type(view.get("conflict")) is not bool
+                or (view["replaced"] and not view["conflict"])):
+            return False
+        for role, artifact in (("color", expected.get("color")), ("monochrome", expected)):
+            if (not artifact or not isinstance(view.get(role), dict)
+                    or not all(is_sha256(artifact[key]) and view[role].get(key) == artifact[key]
+                               for key in ("model_sha256", "external_data_sha256"))):
+                return False
     if route.get("revision") != 4 and "page_view_inference" in route:
         return False
     if expected.get("color") is not None and route.get("revision") in (3, 4):
