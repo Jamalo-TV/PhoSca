@@ -53,7 +53,7 @@ from app.pipeline.print_edges import (
 )
 from app.pipeline.print_stock import find_faint_paper_outline, find_outer_stock_candidate, paper_continues_past_crop
 from app.pipeline.protected_regions import detect_protected_regions, merge_protected_regions, validate_protected_regions
-from app.pipeline.segmentation_filter import CONTRAST_COMPONENT_SOURCE, refine_visible_paper_rim
+from app.pipeline.segmentation_filter import CONTRAST_COMPONENT_SOURCE, PRINT_LAYOUT_DISAGREEMENT, refine_visible_paper_rim
 
 _PRINT_BOUNDARY_SOURCE = "physical_print_boundary"
 _PAPER_RIM_SOURCE = "visible_paper_rim"
@@ -1592,7 +1592,7 @@ def correct_photo_crop(
             motif_hint = _explicit_quad(mask, "candidate_motif_polygon", width, height)
         except ValueError:
             motif_hint = None
-        return _dual_crop_result(
+        result = _dual_crop_result(
             page_image, corrected, src_points, matrix, metadata, _explicit_quad(mask, "image_quad", width, height),
             full_reasons, trim_border=trim_border, auto_orient=auto_orient, orientation_model_path=orientation_model_path,
             page_regions=regions, protect_regions=protect_regions, owned_sampling=owned_sampling,
@@ -1600,6 +1600,13 @@ def correct_photo_crop(
             rounded_stock=inspection.rounded_stock,
             motif_hint=motif_hint, substrate=page_substrate, manual=manual,
         )
+        # Keep the measured geometry and its preview, but neither automatic mode
+        # can settle a disagreement about which prints exist on the page.
+        if not manual and mask.get("layout_disagreement"):
+            for mode in result.metadata["crop_modes"].values():
+                mode["status"] = "review_needed"
+                mode["reason_codes"] = [*mode.get("reason_codes", []), PRINT_LAYOUT_DISAGREEMENT]
+        return result
     rectified_untrimmed = corrected.copy()
     if trim_border and protection["passed"]:
         before_shape = corrected.shape[:2]

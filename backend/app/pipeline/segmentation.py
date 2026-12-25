@@ -33,6 +33,7 @@ from app.pipeline.segmentation_filter import (
     CONTRAST_COMPONENT_SOURCE,
     DETECTION_MAX_DIM,
     MATCHING_FORM_PRINT,
+    PRINT_LAYOUT_DISAGREEMENT,
     SOURCE_CONTOUR_REVISION,
     is_blank_ruled_form,
     matches_printed_stock,
@@ -3249,6 +3250,76 @@ def _corroborated_transformer_quads(image: np.ndarray, seeds: list[np.ndarray], 
     return selected
 
 
+def _recover_dense_outlines(image, selected, base_detections, fitted, peers, settings):
+    """Retain independently bounded prints dropped when switching to the page detector."""
+    from app.pipeline.rf_detr import _overlap
+
+    height, width = image.shape[:2]
+    occupied = [normalized_vertices_to_pixels(_detection_polygon(d), width, height) for d in selected]
+    typical = np.median([cv2.contourArea(q) for q in occupied])
+    dimensions = np.sort([np.linalg.norm(np.roll(q, -1, axis=0) - q, axis=1) for q in occupied])
+    recovered = []
+    for detection, quad in zip(base_detections, fitted, strict=True):
+        if (not detection.geometry_valid or detection.confidence < .90
+                or not .55 * typical <= cv2.contourArea(quad) <= 1.8 * typical
+                or any(_overlap(quad, other, containment=True) > .02 for other in occupied)):
+            continue
+        # A second detector may also have missed an entire row. In that case
+        # require a learned mask and matching print dimensions, not a grid extrapolation.
+        corroborated = any(_overlap(quad, peer) >= .85 for peer in peers)
+        if not corroborated:
+            if detection.mask.get("source") != "yolo_seg_mask":
+                continue
+            sizes = np.sort(np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1))
+            similar = np.isclose(dimensions, sizes, rtol=.15).all(axis=1)
+            if similar.sum() < 3:
+                continue
+        if min(_source_side_support(image, quad, 10., compare_exterior=True)) < .80:
+            continue
+        candidate = _make_detection(
+            box={}, points=quad, confidence=detection.confidence, image_width=width, image_height=height,
+            settings=settings, source=detection.mask["source"], detector_source=detection.mask.get("detector_source", "yolo_onnx"),
+        )
+        if candidate is not None and candidate.geometry_valid:
+            recovered.append(replace(candidate, review_reasons=detection.review_reasons + candidate.review_reasons))
+            occupied.append(quad)
+    return recovered
+
+
+def _review_layout(detection: SegmentationDetection) -> SegmentationDetection:
+    return replace(detection, mask=detection.mask | {"layout_disagreement": True},
+                   review_reasons=list(dict.fromkeys([*detection.review_reasons, PRINT_LAYOUT_DISAGREEMENT])))
+
+
+def _enclosing_peer(image, outlines, detections, settings):
+    """A pale region may disappear from the motif mask. Preserve the larger verified print."""
+    from app.pipeline.rf_detr import _overlap
+    from app.pipeline.source_footprint import localized_paper_backing
+
+    if len(outlines) != 1 or len(detections) != 1:
+        return None
+    score, _, quad = outlines[0]
+    item = detections[0]
+    h, w = image.shape[:2]
+    if (score < .90 or not item.geometry_valid or item.confidence < .90
+            or item.mask.get("source") != "yolo_seg_mask"):
+        return None
+    try:
+        inner, _ = quad_from_polygon(normalized_vertices_to_pixels(_detection_polygon(item), w, h))
+    except ValueError:
+        return None
+    fitted, _, reasons = refine_print_boundary(image, quad)
+    if fitted is None or reasons or _overlap(quad, fitted) < .95:
+        return None
+    quad = fitted
+    if (not .40 <= cv2.contourArea(inner) / cv2.contourArea(quad) <= .90
+            or _overlap(inner, quad, containment=True) < .99
+            or localized_paper_backing(image, quad) is None):
+        return None
+    return _make_detection(box={}, points=quad, confidence=score, image_width=w, image_height=h,
+                           settings=settings, source="rf_detr_mask", detector_source="rf_detr_onnx")
+
+
 def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, settings: Settings) -> SegmentationResult:
     route = result.metadata.get("transformer_inference")
     if not route:
@@ -3278,6 +3349,7 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
             except Exception as exc:  # A failed optional view must preserve the full-page detections.
                 recovery["error"] = str(exc) or type(exc).__name__
         peers = []
+        outlines = []
         reference_detection = None
         if route.get("outline_detector"):
             try:
@@ -3317,6 +3389,12 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                                                                           "PRINT_EDGE_CONFIRMATION_REQUIRED"])
                 route.update(proposals=0, selected=1, reference_target_print=True)
                 return SegmentationResult([detection], {**metadata, "model": "album_transformer_ensemble_onnx"})
+            if not fallback and outlines:
+                peer = _enclosing_peer(image, outlines, result.detections, settings)
+                if (peer is not None and peer.geometry_valid
+                        and not paper_and_edge_rejection_reasons(image, [peer.mask["polygon"]], source_image=image)):
+                    route.update(proposals=0, selected=1, enclosing_peer=True)
+                    return SegmentationResult([_review_layout(peer)], {**metadata, "model": "album_transformer_ensemble_onnx"})
             route.update(proposals=0, selected=len(fallback), retained_base_outlines=len(fallback))
             metadata["model"] = "album_transformer_ensemble_onnx"
             return SegmentationResult(fallback, metadata)
@@ -3380,8 +3458,15 @@ def _route_transformer_prints(image: np.ndarray, result: SegmentationResult, set
                 mask["transformer_ownership_conflict"] = True
                 d = replace(d, review_reasons=list(dict.fromkeys([*d.review_reasons, "PRINT_POSSIBLY_OCCLUDED"])))
             selected.append(replace(d, mask=mask))
+        initial_count = len(selected)
+        if metadata.get("dense_tile_inference") and 4 <= initial_count < len(old):
+            missing = _recover_dense_outlines(image, selected, old, base, peers, settings)
+            selected.extend(_review_layout(d) for d in missing)
         rejected = paper_and_edge_rejection_reasons(image, [d.mask["polygon"] for d in selected], source_image=image)
-        removed = {i: reason for i, reason in rejected.items() if selected[i].mask["source"] == "rf_detr_mask"}
+        removed = {i: reason for i, reason in rejected.items()
+                   if i >= initial_count or selected[i].mask["source"] == "rf_detr_mask"}
+        if len(selected) > initial_count:
+            route["recovered_dense_outlines"] = sum(i not in removed for i in range(initial_count, len(selected)))
         selected = [d for i, d in enumerate(selected) if i not in removed]
         if reference_outline and len(selected) == 1:
             item = selected[0]

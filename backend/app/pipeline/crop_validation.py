@@ -85,6 +85,7 @@ def crop_validation_profile(settings: Settings) -> dict:
         "mirrored_inference": 1 if settings.enable_precise_photo_crops and settings.enable_classical_segmentation_fallback else None,
         "layout_inference": layout,
         "transformer_inference": transformer,
+        "layout_recovery": 1 if transformer else None,
         "local_paper_rejection": 2 if settings.enable_classical_segmentation_fallback else None,
         "blank_ruled_form_rejection": 2 if settings.enable_precise_photo_crops else None,
         "concentric_mount_resolution": (
@@ -240,7 +241,7 @@ def detector_calibration_profile(settings: Settings, *, segmentation: dict | Non
     return {"model_sha256": model, **{key: profile[key] for key in (
         "pipeline_version", "precise_photo_crops", "model_registry_sha256", "visible_mask_refinement", "source_contour_refinement",
         "print_boundary", "detection_working_max_dim", "local_paper_rejection", "protected_face_max_dim",
-        "classical_fallback", "classical_line_pairs", "model_set_risk", "mirrored_inference", "layout_inference", "transformer_inference", "concentric_mount_resolution",
+        "classical_fallback", "classical_line_pairs", "model_set_risk", "mirrored_inference", "layout_inference", "transformer_inference", "layout_recovery", "concentric_mount_resolution",
         "separated_contrast_prints", "empty_drawn_frame_rejection",
         "album_window_detection", "dense_tile_inference", "capture_surface_and_gap_detection",
         "deskew_inference", "proposal_threshold",
