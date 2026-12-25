@@ -51,3 +51,37 @@ def test_layout_disagreement_blocks_both_automatic_modes_and_respects_manual_edi
             assert (seg.PRINT_LAYOUT_DISAGREEMENT in mode["reason_codes"]) == (not manual)
             if not manual:
                 assert mode["status"] == "review_needed"
+
+
+def test_unconfirmed_prints_protect_edges_without_calibrating_neighbors(settings, monkeypatch):
+    from app.pipeline import perspective
+
+    image = np.full((500, 800, 3), 205, np.uint8)
+    quad = np.float32([[30, 50], [125, 50], [125, 145], [30, 145]])
+    prints = [_print(quad + np.float32([106 * i, 0]), settings) for i in range(7)]
+    prints[-1] = seg._review_layout(prints[-1])
+    tested = []
+
+    def boundary(image, seed, *, neighbor_polygons, substrate):
+        tested.append(seed)
+        assert len(neighbor_polygons) == 6
+        np.testing.assert_allclose(neighbor_polygons[-1].mean(axis=0), [713.5, 97.5], atol=1)
+        return None, {}, []
+
+    monkeypatch.setattr(perspective, "refine_print_boundary", boundary)
+    perspective.page_plane_from_prints(image, None, [p.mask for p in prints])
+    assert len(tested) == 6
+
+
+def test_pale_motif_requires_a_localized_outer_edge(settings):
+    page = np.full((500, 800, 3), 75, np.uint8)
+    paper = np.float32([[90, 60], [630, 60], [630, 370], [90, 370]])
+    motif = np.float32([[140, 120], [580, 120], [580, 330], [140, 330]])
+    cv2.fillConvexPoly(page, paper.astype(int), (225,) * 3)
+    cv2.fillConvexPoly(page, motif.astype(int), (85, 65, 45))
+    item = _print(motif, settings)
+    outer = [(.99, paper, paper)]
+    assert seg._enclosing_peer(page, outer, [item], settings) is not None
+    assert seg._enclosing_peer(page, outer, [item, item], settings) is None
+    page[0:80] = 225
+    assert seg._enclosing_peer(page, outer, [item], settings) is None

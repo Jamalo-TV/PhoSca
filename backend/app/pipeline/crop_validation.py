@@ -67,7 +67,7 @@ def crop_validation_profile(settings: Settings) -> dict:
             _optional_hash(settings.model_manifest_path.with_name(PAPER_LINE_MODEL)) if settings.enable_precise_photo_crops else None
         ),
         "crop_sampling": OWNED_BILINEAR if settings.enable_precise_photo_crops else None,
-        "page_plane_preview": 3 if settings.enable_precise_photo_crops else None,
+        "page_plane_preview": 4 if settings.enable_precise_photo_crops else None,
         "print_boundary": 8 if settings.enable_precise_photo_crops else None,
         "registered_model_required": settings.require_registered_models,
         "model_registry_sha256": _optional_hash(settings.model_manifest_path) if settings.require_registered_models else None,

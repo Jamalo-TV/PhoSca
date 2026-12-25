@@ -463,7 +463,10 @@ def page_plane_from_prints(
     seeds = []
     polygons = [_proposal_polygon(mask, width, height) for mask in masks]
     for index, mask in enumerate(masks):
-        if mask.get("album_window_occluded") or mask.get("source") == ALBUM_WINDOW_SOURCE:
+        # A proposed recovery still constrains its neighbors, but cannot calibrate
+        # the physical proportions of every other print until its layout is confirmed.
+        if (mask.get("layout_disagreement") or mask.get("album_window_occluded")
+                or mask.get("source") == ALBUM_WINDOW_SOURCE):
             continue
         try:
             seed = _points_from_mask(mask, width, height)
